@@ -1,6 +1,6 @@
 {
   "releaseTag": "v1.1.0",
-  "repository": "JianbinLiu-CFLab/ros2-for-unity",
+  "repository": "Brotarbeiter/ros2-for-unity",
   "localDir": "artifacts/ros2-for-unity/v1.1.0",
   "sha256": {
     "humble": "fa6310404c6f3f418b33c19987c2187ce4ebdf3976113c591df5ae887990f5f1",

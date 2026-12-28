@@ -3,7 +3,7 @@
 Local build outputs and validation evidence of the ros2unity workspace. Only this README is tracked
 by the `ros2unity-release` repository; everything else here is ignored (`/artifacts/*` in
 `.gitignore`). Published ZIPs live on the GitHub releases of
-https://github.com/JianbinLiu-CFLab/ros2-for-unity.
+https://github.com/Brotarbeiter/ros2-for-unity.
 
 ## Layout
 

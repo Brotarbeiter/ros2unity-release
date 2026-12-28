@@ -1,6 +1,6 @@
 # ros2unity-release
 
-Reproducible release workspace for the JianbinLiu-CFLab `ros2cs` and
+Reproducible release workspace for the Brotarbeiter `ros2cs` and
 `ros2-for-unity` forks.
 
 This repository owns the release orchestration layer: workspace scripts, ROS 2

@@ -31,7 +31,7 @@ from r2fu_zip import (
 )
 
 
-DEFAULT_REPOSITORY = "JianbinLiu-CFLab/ros2-for-unity"
+DEFAULT_REPOSITORY = "Brotarbeiter/ros2-for-unity"
 DEFAULT_PLATFORM = "windows_x86_64"
 REQUIRED_ROS_DISTROS = ("humble", "jazzy", "lyrical")
 WSL2_PLATFORM = "ubuntu_wsl2_x86_64"

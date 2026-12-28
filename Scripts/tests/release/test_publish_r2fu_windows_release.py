@@ -519,8 +519,9 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             self.write_all_artifacts(module, artifact_root)
             artifacts = module.validate_release_artifacts(artifact_root, self.release_tag)
 
+            self.assertEqual(module.DEFAULT_REPOSITORY, "Brotarbeiter/ros2-for-unity")
             command = module.release_command(
-                repo="JianbinLiu-CFLab/ros2-for-unity",
+                repo="Brotarbeiter/ros2-for-unity",
                 release_tag=self.release_tag,
                 artifacts=artifacts,
             )
