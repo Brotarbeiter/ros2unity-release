@@ -40,9 +40,9 @@ class VersionSyncStableTagTests(unittest.TestCase):
         r2fu.mkdir(parents=True)
 
         (ros2cs / "README.md").write_text(
-            "https://github.com/JianbinLiu-CFLab/ros2cs.git\n"
+            "https://github.com/Brotarbeiter/ros2cs.git\n"
             "version: v0.7.0\n"
-            "https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v0.7.0\n",
+            "https://github.com/Brotarbeiter/ros2cs/releases/tag/v0.7.0\n",
             encoding="utf-8",
         )
         (ros2cs / "README-WINDOWS.md").write_text(
@@ -57,14 +57,14 @@ class VersionSyncStableTagTests(unittest.TestCase):
             encoding="utf-8",
         )
         (r2fu / "README.md").write_text(
-            "https://github.com/JianbinLiu-CFLab/ros2cs.git\n"
+            "https://github.com/Brotarbeiter/ros2cs.git\n"
             "version: " + self.old_sha + "\n\n"
             "- Latest source release: [`v0.7.0`]"
-            "(https://github.com/JianbinLiu-CFLab/ros2-for-unity/releases/tag/v0.7.0).\n"
+            "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v0.7.0).\n"
             "- Latest packaged Windows artifact: [`v0.7.0`]"
-            "(https://github.com/JianbinLiu-CFLab/ros2-for-unity/releases/tag/v0.7.0).\n"
+            "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v0.7.0).\n"
             "- previous: [`v0.6.0-jazzy-win64-preview.1`]"
-            "(https://github.com/JianbinLiu-CFLab/ros2-for-unity/releases/tag/"
+            "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/"
             "v0.6.0-jazzy-win64-preview.1)\n",
             encoding="utf-8",
         )
@@ -111,6 +111,27 @@ class VersionSyncStableTagTests(unittest.TestCase):
             self.assertIn("v0.8.0", (r2fu / "README-WINDOWS.md").read_text(encoding="utf-8"))
             self.assertIn(self.new_sha, (r2fu / "ros2cs.repos").read_text(encoding="utf-8"))
             self.assertEqual(5, len(sync.changes))
+
+    def test_legacy_owner_urls_in_r2fu_readme_are_normalized_to_brotarbeiter(self) -> None:
+        """Existing R2FU READMEs using the former GitHub owner still match and normalize on write."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.create_workspace(root)
+            readme = root / "third-party" / "ros2-for-unity" / "README.md"
+            readme.write_text(
+                readme.read_text(encoding="utf-8").replace("Brotarbeiter", "JianbinLiu-CFLab"),
+                encoding="utf-8",
+            )
+
+            sync = self.new_sync(root, dry_run=False)
+
+            self.assertEqual(MODULE.EXIT_SUCCESS, sync.run())
+            updated = readme.read_text(encoding="utf-8")
+            self.assertIn("https://github.com/Brotarbeiter/ros2cs.git\nversion: " + self.new_sha, updated)
+            self.assertIn(
+                "- previous: [`v0.7.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v0.7.0)",
+                updated,
+            )
 
 
 class VersionSyncLinkTests(unittest.TestCase):

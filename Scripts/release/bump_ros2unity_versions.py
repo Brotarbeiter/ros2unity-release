@@ -231,9 +231,9 @@ class VersionSync:
         if old_r2fu != self.r2fu_version:
             text = re.sub(
                 rf"- previous: \[`{RELEASE_TAG_PATTERN}`\]"
-                r"\(https://github\.com/JianbinLiu-CFLab/ros2-for-unity/releases/tag/"
+                r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"
                 rf"{RELEASE_TAG_PATTERN}\)",
-                f"- previous: [`{old_r2fu}`](https://github.com/JianbinLiu-CFLab/ros2-for-unity/releases/tag/{old_r2fu})",
+                f"- previous: [`{old_r2fu}`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{old_r2fu})",
                 text,
                 count=1,
             )
@@ -243,8 +243,8 @@ class VersionSync:
             text = text.replace(old_ros2cs.group(0), self.ros2cs_version)
 
         updated, count = re.subn(
-            r"(https://github\.com/JianbinLiu-CFLab/ros2cs\.git\s*\nversion:\s*)[0-9a-f]{40}",
-            rf"\g<1>{self.ros2cs_sha}",
+            r"https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2cs\.git(\s*\nversion:\s*)[0-9a-f]{40}",
+            rf"https://github.com/Brotarbeiter/ros2cs.git\g<1>{self.ros2cs_sha}",
             text,
             count=1,
         )
