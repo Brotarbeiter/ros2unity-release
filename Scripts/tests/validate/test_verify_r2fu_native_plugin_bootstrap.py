@@ -103,6 +103,25 @@ class R2fuNativePluginBootstrapCompileSurfaceTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "split partial files"):
                 module.validate_initializer_order(initializer)
 
+    def test_initializer_order_rejects_duplicate_calls_in_same_file(self):
+        """Reject repeated Seal or Init calls within the same initializer file."""
+        module = load_module()
+        seal = "Ros2ForUnityNativePluginBootstrap.SealNativeLibraryRegistration();"
+        init = "Ros2cs.Init();"
+        for label, body in (
+            ("duplicate seal", f"{seal}\n{seal}\n{init}\n"),
+            ("duplicate init", f"{seal}\n{init}\n{init}\n"),
+        ):
+            with self.subTest(label=label), workspace_tempdir() as directory:
+                root = Path(directory)
+                bootstrap = root / module.BOOTSTRAP_RELATIVE_PATH
+                initializer = root / module.INITIALIZER_RELATIVE_PATH
+                bootstrap.parent.mkdir(parents=True, exist_ok=True)
+                bootstrap.write_text("public static class Ros2ForUnityNativePluginBootstrap { }\n", encoding="utf-8")
+                initializer.write_text(body, encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "Expected exactly one"):
+                    module.validate_initializer_order(initializer)
+
     def test_compile_project_references_real_bootstrap_and_generated_catalog_probe(self):
         """Generate a project whose compilation fails if the public registration facade disappears."""
         module = load_module()

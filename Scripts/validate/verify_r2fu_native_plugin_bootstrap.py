@@ -15,6 +15,7 @@ import argparse
 import html
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -107,12 +108,8 @@ def validate_initializer_order(initializer_source: Path) -> None:
         if not candidate.is_file():
             continue
         source = candidate.read_text(encoding="utf-8")
-        seal_index = source.find(seal)
-        init_index = source.find(init)
-        if seal_index >= 0:
-            seal_hits.append((candidate, seal_index))
-        if init_index >= 0:
-            init_hits.append((candidate, init_index))
+        seal_hits.extend((candidate, match.start()) for match in re.finditer(re.escape(seal), source))
+        init_hits.extend((candidate, match.start()) for match in re.finditer(re.escape(init), source))
     if not seal_hits:
         raise RuntimeError(f"R2FU initializer does not seal native plugin registration: {initializer_source}")
     if not init_hits:
