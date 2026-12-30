@@ -38,9 +38,9 @@ ignored by this repository.
 - Do not track generated artifacts, build outputs, or nested repository contents.
 - Keep `ros2cs` and `ros2-for-unity` commits, PRs, and releases in their own repos.
 - Use this repo to make the release process reproducible. It produces three kinds of output:
-  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs and the
-    Jazzy Ubuntu x86_64 ZIP built in WSL2. Each ZIP is published with its
-    checksum and manifest.
+  - Release artifacts: the Humble, Jazzy and Lyrical Windows ZIPs (each paired
+    with its typesupport kit ZIP) and the Jazzy Ubuntu x86_64 ZIP built in
+    WSL2. Every ZIP is published with its checksum and manifest.
   - Runtime evidence: Unity Player smoke on Windows and Linux (WSL2).
 - Suffixed tags (`-rc.N`) are published as prereleases.
 
@@ -110,14 +110,14 @@ Keep the canonical checkouts untouched during long builds:
    python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag <release-tag> --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-<release-tag>-jazzy --output-dir "$releaseRoot\jazzy\ubuntu_wsl2_x86_64"
    ```
 
-5. For every build, verify exit code `0`, `0` errors and `0` failures in `ros2cs_tests` and `colcon test-result`, and passing asset sanity checks.
+5. For every build, verify exit code `0`, `0` errors and `0` failures in `ros2cs_tests` and `colcon test-result`, and passing asset sanity checks. Each Windows build also stages and gates `Ros2ForUnity_<distro>_typesupport_kit_windows_x86_64.zip` (plus its `.sha256.txt` and `.manifest.json`) alongside the runtime ZIP; a kit gate failure blocks publishing the runtime ZIP too.
 
 ### 4. Sequential Verification
 
 Run Unity and ROS validations **sequentially** (never overlap host tests, domain reload checks, or Player smoke runs, as they share ROS discovery and the Unity licensing client). Always pass `--unity-editor` explicitly, record the exact Editor version in evidence, and keep `--scratch-root` inside the workspace/snapshot root (for example `.build\smoke\...`).
 
-- **Digest, metadata, and packaging**: Verify each `.sha256.txt` sidecar matches its ZIP's SHA-256 digest. Verify `.manifest.json` and embedded ZIP metadata files agree on `<release-tag>`, `<ros2cs-sha>`, `<r2fu-sha>`, and `ros2cs.repos` (matching both remote tags). Confirm license files and `StreamingAssets` resource indexes are present and no `ros2cs_abi_test_interfaces` files are packaged.
-- **Native inventory diff**: Compare the three Windows ZIPs against the baseline in `Scripts\validate\native_inventory_baseline.json`. For the Jazzy Ubuntu WSL2 ZIP (not tracked by the Windows baseline JSON), fetch the previous trusted Linux ZIP from the prior release, verify its SHA-256 digest, and compare its `.so` inventory separately. List any added or removed libraries and stop to review unexpected diffs.
+- **Digest, metadata, and packaging**: Verify each `.sha256.txt` sidecar matches its ZIP's SHA-256 digest. Verify `.manifest.json` and embedded ZIP metadata files agree on `<release-tag>`, `<ros2cs-sha>`, `<r2fu-sha>`, and `ros2cs.repos` (matching both remote tags). Confirm license files and `StreamingAssets` resource indexes are present and no `ros2cs_abi_test_interfaces` files are packaged. Both `rebuild_r2fu_windows_zip.py` (`package_r2fu_windows_zip.py --check-native-loads`) and `publish_r2fu_windows_release.py` also extract `Plugins/Windows/x86_64/*.dll` and load every `*_native.dll` in an isolated Windows process; any single load failure blocks packaging and publication. For each Windows typesupport kit, confirm its `runtimeZip.sha256`, `ros2csCommon`, `kit-manifest.json`, and license files match its paired runtime ZIP (the publisher re-verifies all five kit gates before signing or upload).
+- **Native inventory diff**: Compare the three Windows ZIPs against the baseline in `Scripts\validate\native_inventory_baseline.json` (including any explicit `expectedRemoved` entries for intentionally dropped DLLs, such as unused `*_rosidl_generator_py.dll` files). For the Jazzy Ubuntu WSL2 ZIP (not tracked by the Windows baseline JSON), fetch the previous trusted Linux ZIP from the prior release, verify its SHA-256 digest, and compare its `.so` inventory separately. List any added or removed libraries and stop to review unexpected diffs.
 - **Windows OpenSSL pairing**: Confirm Humble packages a matched OpenSSL 1.1 pair and Jazzy/Lyrical each package a matched OpenSSL 3 pair, with each pair coming from the same directory in the selected ROS 2 environment.
 - **Linux closure and ELF paths**: Run `ros2-for-unity`'s `docker/check_native_closure.sh` against the extracted Linux plugin directory, and inspect with `readelf -d` to ensure neither `RPATH` nor `RUNPATH` contains a standalone `.` component.
 - **Unity verification** (primarily verified on Unity 6000.3 with Linux Build Support):
@@ -144,10 +144,10 @@ Proceed only after all builds and validations pass and both remote tags still re
 
    - Never overwrite an existing attestation file; pick a new filename if needed. Regenerate and re-sign if any ZIP or sidecar changes.
    - Never print, copy, commit, or place private signing keys in evidence.
-2. After `--dry-run` succeeds, run the same command without `--dry-run`. The publisher creates a draft release, verifies all 12 uploaded asset digests against the attestation, and publishes only after verification passes (suffixed tags such as `-rc.N` are published with `--prerelease` automatically). If it fails mid-way, follow *Recover a Failed Draft* in [Scripts/README.md](Scripts/README.md#recover-a-failed-draft) and confirm before deleting any draft.
-3. Use `gh release edit` on `ros2-for-unity` to set the title (`ROS2 For Unity <release-tag>`) and structured body matching the previous Latest release: the 4 ZIPs and SHA-256 digests, actual changes since the previous release (explicitly noting if no new ROS runtime API was added), source commits, verification summary, and scope notes.
+2. After `--dry-run` succeeds, run the same command without `--dry-run`. The publisher creates a draft release, verifies all 21 uploaded asset digests (4 runtime ZIPs and 3 Windows typesupport kits, 3 files each; 18 without `--include-jazzy-wsl2`) against the attestation, and publishes only after verification passes (suffixed tags such as `-rc.N` are published with `--prerelease` automatically). If it fails mid-way, follow *Recover a Failed Draft* in [Scripts/README.md](Scripts/README.md#recover-a-failed-draft) and confirm before deleting any draft.
+3. Use `gh release edit` on `ros2-for-unity` to set the title (`ROS2 For Unity <release-tag>`) and structured body matching the previous Latest release: the 4 runtime ZIPs, 3 Windows typesupport kits and their SHA-256 digests, actual changes since the previous release (explicitly noting if no new ROS runtime API was added), source commits, verification summary, and scope notes.
 4. Create the `ros2cs` GitHub Release on its `<release-tag>` tag (no binary assets; pass `--prerelease` for suffixed tags), noting any post-tag commits on `main` that are intentionally outside the tag.
-5. Verify release flags across `ros2cs` and `ros2-for-unity`, and confirm all 12 `ros2-for-unity` asset digests match local SHA-256 values:
+5. Verify release flags across `ros2cs` and `ros2-for-unity`, and confirm all 21 `ros2-for-unity` asset digests match local SHA-256 values:
 
    | Flag | Stable release (`vX.Y.Z`) | Prerelease (`-rc.N`) |
    |---|---|---|

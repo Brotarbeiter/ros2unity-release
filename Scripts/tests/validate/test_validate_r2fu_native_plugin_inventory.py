@@ -274,6 +274,69 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                 ["Plugins/Windows/x86_64/unexpected_extra.dll"],
             )
 
+    def test_expected_removed_accepts_only_listed_removals(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            removed = "Plugins/Windows/x86_64/rosgraph_msgs__rosidl_generator_py.dll"
+            expected_entries = ["Plugins/Windows/x86_64/rcl.dll", removed]
+            expected = root / "expected.zip"
+            self.write_zip(expected, expected_entries)
+            digest = hashlib.sha256(expected.read_bytes()).hexdigest()
+            config = root / "baseline.json"
+            config.write_text(json.dumps({"expectedRemoved": {"jazzy": [removed]}}), encoding="utf-8")
+
+            clean_asset = self.make_asset(root / "clean", ["rcl.dll"])
+            report_path = root / "clean.json"
+            self.assertEqual(MODULE.main([
+                "--asset-dir", str(clean_asset),
+                "--expected-zip", str(expected),
+                "--expected-sha256", digest,
+                "--expected-removed-config", str(config),
+                "--ros-distro", "jazzy",
+                "--report", str(report_path),
+            ]), 0)
+            written = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["expectedNativeDllCount"], 1)
+            self.assertEqual(written["baselineNativeDllCount"], 2)
+            self.assertEqual(written["expectedRemoved"], [removed])
+
+            reintroduced = self.make_asset(root / "reintroduced", ["rcl.dll", "rosgraph_msgs__rosidl_generator_py.dll"])
+            with self.assertRaisesRegex(MODULE.InventoryError, "rosgraph_msgs__rosidl_generator_py.dll"):
+                MODULE.validate_inventory(
+                    asset_dir=reintroduced,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_removed=[removed],
+                )
+
+            missing_other = self.make_asset(root / "missing", [])
+            with self.assertRaisesRegex(MODULE.InventoryError, "rcl.dll"):
+                MODULE.validate_inventory(
+                    asset_dir=missing_other,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_removed=[removed],
+                )
+
+            with self.assertRaisesRegex(MODULE.InventoryError, "absent from expected ZIP"):
+                MODULE.validate_inventory(
+                    asset_dir=clean_asset,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_removed=["Plugins/Windows/x86_64/not_in_baseline.dll"],
+                )
+
+    def test_baseline_expected_removed_lists_only_python_generator_dlls(self) -> None:
+        config_path = SCRIPT_PATH.parent / "native_inventory_baseline.json"
+        expected_counts = {"humble": 7, "jazzy": 9, "lyrical": 9}
+        for distro, count in expected_counts.items():
+            entries = MODULE.load_expected_removed(config_path, distro)
+            self.assertEqual(len(entries), count, distro)
+            self.assertTrue(all(e.startswith("Plugins/Windows/x86_64/") and e.endswith("__rosidl_generator_py.dll") for e in entries))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,8 +167,13 @@ every uploaded asset. An upload or verification failure leaves any created
 release in draft. Suffixed tags are published as prereleases.
 
 `--artifact-root` contains `<distro>\windows_x86_64\` for Humble, Jazzy and
-Lyrical. With `--include-jazzy-wsl2`, it also contains
-`jazzy\ubuntu_wsl2_x86_64\`. The four-ZIP attestation covers all twelve files.
+Lyrical, each holding both the runtime ZIP and its paired
+`Ros2ForUnity_<distro>_typesupport_kit_windows_x86_64.zip` (plus `.sha256.txt`
+and `.manifest.json`). With `--include-jazzy-wsl2`, it also contains
+`jazzy\ubuntu_wsl2_x86_64\`. The attestation covers all 21 files (18 without
+`--include-jazzy-wsl2`), and the publisher verifies that every kit matches its
+paired runtime ZIP's SHA-256, `ros2cs_common.dll`, source commits, toolchain
+fields, and packaging gates.
 
 ### Recover a Failed Draft
 
@@ -216,7 +221,10 @@ checks the packaged `StreamingAssets` entries before replacing the output.
 
 The native plugin inventory compares the staged DLLs with the release ZIP named in
 `Scripts\validate\native_inventory_baseline.json` (tag, local path and SHA-256 per
-distro). Restore a missing baseline with:
+distro, plus an optional `expectedRemoved` allowlist of exact DLL paths removed
+intentionally since that baseline, such as the unused `*_rosidl_generator_py.dll`
+files excluded starting with `v1.2.0`). Keeping an allowlisted DLL or removing an
+unlisted DLL still fails validation. Restore a missing baseline with:
 
 ```powershell
 python .\Scripts\validate\fetch_r2fu_inventory_baseline.py --ros-distro all
@@ -232,7 +240,20 @@ The zip step happens after validation, inside `rebuild_r2fu_windows_zip.py`, via
 
 ```text
 Scripts\package\package_r2fu_windows_zip.py
+Scripts\package\package_r2fu_typesupport_kit.py
+Scripts\package\verify_r2fu_windows_native_loads.py
 ```
+
+When invoked through `rebuild_r2fu_windows_zip.py`, `verify_r2fu_windows_native_loads.py`
+loads every `*_native.dll` from the staged runtime ZIP in an isolated Windows
+process (restricted to the extracted plugin directory and `System32`), and both
+the runtime ZIP and the matching typesupport kit ZIP (with `.sha256.txt` and
+`.manifest.json`) are staged together and moved into the output directory only
+after every native load and kit gate passes. `publish_r2fu_windows_release.py`
+re-runs the same isolated `*_native.dll` load check on each Windows runtime ZIP
+before signing or upload. The validation ladder records `dotnetSdk` and
+`ros2Root` alongside the Visual Studio toolchain in its summary JSON so both
+manifests carry them.
 
 ## Outputs
 

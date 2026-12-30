@@ -1,13 +1,24 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import hashlib
 import io
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import xml.etree.ElementTree as ET
 import zipfile
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    final_path_by_handle = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    final_path_by_handle.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    final_path_by_handle.restype = wintypes.DWORD
 
 
 MAX_ARCHIVE_BYTES = 256 * 1024**2
@@ -43,12 +54,12 @@ def check_archive_index(stream) -> None:
         raise zipfile.BadZipFile("ZIP exceeds the central directory limit.")
 
 
-def member_parts(entry: zipfile.ZipInfo) -> list[str]:
+def member_parts(entry: zipfile.ZipInfo, roots=PACKAGE_ROOTS, root_files=()) -> list[str]:
     name = entry.orig_filename
     parts = name.removesuffix("/").split("/")
     if len(name) > 512 or len(parts) > MAX_PATH_DEPTH or not name.isascii() or name != entry.filename:
         raise zipfile.BadZipFile(f"Invalid ZIP member name: {name!r}")
-    if parts[0] not in PACKAGE_ROOTS or (len(parts) == 1 and not entry.is_dir()):
+    if name not in root_files and (parts[0] not in roots or (len(parts) == 1 and not entry.is_dir())):
         raise zipfile.BadZipFile(f"ZIP member is outside the package roots: {name!r}")
     for part in parts:
         base = part.split(".", 1)[0].rstrip(" ").upper()
@@ -60,7 +71,7 @@ def member_parts(entry: zipfile.ZipInfo) -> list[str]:
     return parts
 
 
-def checked_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
+def checked_members(archive: zipfile.ZipFile, roots=PACKAGE_ROOTS, root_files=()) -> dict[str, zipfile.ZipInfo]:
     members = {}
     paths = {}
     expanded_bytes = 0
@@ -70,7 +81,7 @@ def checked_members(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 
     for entry in entries:
         name = entry.filename
-        parts = member_parts(entry)
+        parts = member_parts(entry, roots, root_files)
         entry_type = stat.S_IFMT(entry.external_attr >> 16)
         expected_type = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
         if entry_type not in (0, expected_type) or (entry.is_dir() and entry.file_size):
@@ -108,11 +119,11 @@ class ArchiveStream(io.BufferedReader):
 
 
 @contextmanager
-def checked_zip(path: Path):
+def checked_zip(path: Path, roots=PACKAGE_ROOTS, root_files=()):
     with ArchiveStream(path.open("rb", buffering=0)) as stream:
         check_archive_index(stream)
         with zipfile.ZipFile(stream) as archive:
-            yield archive, checked_members(archive)
+            yield archive, checked_members(archive, roots, root_files)
 
 
 def require_streaming_asset_indexes(members: dict[str, zipfile.ZipInfo]) -> None:
@@ -168,3 +179,92 @@ def extract_members(archive: zipfile.ZipFile, members: dict[str, zipfile.ZipInfo
         with target.open("xb") as output:
             for block in member_blocks(archive, entry):
                 output.write(block)
+
+
+def iter_asset_files(asset_dir: Path) -> list[Path]:
+    files = []
+    directories = [asset_dir]
+    while directories:
+        directory = directories.pop()
+        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
+            raise RuntimeError(f"Expected a package directory: {directory}")
+        for entry in directory.iterdir():
+            mode = package_entry_status(entry).st_mode
+            if stat.S_ISDIR(mode):
+                directories.append(entry)
+            else:
+                files.append(entry)
+    return sorted(files)
+
+
+def package_entry_status(path: Path) -> os.stat_result:
+    status = path.lstat()
+    attributes = getattr(status, "st_file_attributes", 0)
+    if stat.S_ISLNK(status.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise RuntimeError(f"Linked package entry: {path}")
+    if stat.S_ISREG(status.st_mode):
+        if status.st_nlink > 1:
+            raise RuntimeError(f"Hard-linked package entry: {path}")
+    elif not stat.S_ISDIR(status.st_mode):
+        raise RuntimeError(f"Unsupported package entry type: {path}")
+    return status
+
+
+def package_root(path: Path) -> Path:
+    path = Path(os.path.abspath(path))
+    for directory in (*reversed(path.parents), path):
+        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
+            raise RuntimeError(f"Expected a package directory: {directory}")
+    return path
+
+
+def windows_open_path(stream) -> Path:
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = final_path_by_handle(msvcrt.get_osfhandle(stream.fileno()), buffer, len(buffer), 0)
+    if not 0 < length < len(buffer):
+        raise ctypes.WinError(ctypes.get_last_error())
+    name = buffer.value
+    if name.startswith("\\\\?\\UNC\\"):
+        name = "\\\\" + name[8:]
+    return Path(name.removeprefix("\\\\?\\"))
+
+
+@contextmanager
+def open_package_file(path: Path):
+    before = package_entry_status(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise RuntimeError(f"Expected a regular package file: {path}")
+    with ExitStack() as handles:
+        if os.name == "nt":
+            stream = handles.enter_context(path.open("rb"))
+            if windows_open_path(stream) != path:
+                raise RuntimeError(f"Package file resolves to another path: {path}")
+        else:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory_fd = os.open(path.anchor, flags)
+            handles.callback(os.close, directory_fd)
+            for part in path.parts[1:-1]:
+                directory_fd = os.open(part, flags, dir_fd=directory_fd)
+                handles.callback(os.close, directory_fd)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+            stream = handles.enter_context(os.fdopen(fd, "rb"))
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise RuntimeError(f"Package file changed while opening it: {path}")
+        yield stream
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_entries(zip_path: Path, entries: dict[str, Path]) -> None:
+    """Write the given package files into a new ZIP in name order."""
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in sorted(entries):
+            with open_package_file(entries[name]) as source, archive.open(name, "w") as target:
+                shutil.copyfileobj(source, target)

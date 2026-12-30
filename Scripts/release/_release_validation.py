@@ -51,7 +51,7 @@ REQUIRED_LEGAL_FILES = (
 
 @dataclass(frozen=True)
 class ReleaseArtifact:
-    """One verified distro-specific ZIP and the source commits it embeds."""
+    """One verified distro-specific ZIP, its source commits, and its optional typesupport kit."""
 
     ros_distro: str
     zip_path: pathlib.Path
@@ -59,6 +59,9 @@ class ReleaseArtifact:
     manifest_path: pathlib.Path
     ros2cs_sha: str
     ros2_for_unity_sha: str
+    sha256: str = ""
+    ros2cs_common_sha256: str = ""
+    kit: object | None = None
 
 
 def artifact_paths(

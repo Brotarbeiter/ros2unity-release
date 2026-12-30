@@ -99,8 +99,25 @@ def validate_forbidden_only(*, asset_dir: pathlib.Path, ros_distro: str) -> dict
     return report
 
 
+def load_expected_removed(config_path: pathlib.Path, ros_distro: str) -> list[str]:
+    """Read the exact allowlisted baseline removals for one ROS distro."""
+    data = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    removed_map = data.get("expectedRemoved", {})
+    if not isinstance(removed_map, dict):
+        raise InventoryError(f"Baseline config '{config_path}' expectedRemoved must be an object.")
+    entries = removed_map.get(ros_distro, [])
+    if not isinstance(entries, list) or not all(isinstance(item, str) and item for item in entries):
+        raise InventoryError(f"Baseline config '{config_path}' expectedRemoved.{ros_distro} must be a list of strings.")
+    return entries
+
+
 def validate_inventory(
-    *, asset_dir: pathlib.Path, expected_zip: pathlib.Path, expected_sha256: str, ros_distro: str
+    *,
+    asset_dir: pathlib.Path,
+    expected_zip: pathlib.Path,
+    expected_sha256: str,
+    ros_distro: str,
+    expected_removed: list[str] | tuple[str, ...] = (),
 ) -> dict[str, object]:
     if ros_distro not in FORBIDDEN_PREFIXES:
         raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
@@ -131,15 +148,27 @@ def validate_inventory(
     except (OSError, RuntimeError) as error:
         raise InventoryError(f"Cannot snapshot expected ZIP '{expected_zip}': {error}") from error
 
+    removed_lookup = {normalize_relative(item).lower(): normalize_relative(item) for item in expected_removed}
+    stale_removed = sorted(removed_lookup[key] for key in removed_lookup if key not in expected)
+    if stale_removed:
+        report["staleExpectedRemoved"] = stale_removed
+        raise InventoryError(
+            f"Baseline config lists expectedRemoved entries absent from expected ZIP: {', '.join(stale_removed)}",
+            report,
+        )
+    effective_expected = {key: value for key, value in expected.items() if key not in removed_lookup}
+
     actual = inventory_from_asset(asset_dir)
-    missing = sorted(expected_key for expected_key in expected if expected_key not in actual)
-    unexpected = sorted(actual_key for actual_key in actual if actual_key not in expected)
+    missing = sorted(expected_key for expected_key in effective_expected if expected_key not in actual)
+    unexpected = sorted(actual_key for actual_key in actual if actual_key not in effective_expected)
     forbidden = forbidden_entries(actual, ros_distro)
     baseline_forbidden = forbidden_entries(expected, ros_distro)
     report.update({
-        "expectedNativeDllCount": len(expected),
+        "expectedNativeDllCount": len(effective_expected),
+        "baselineNativeDllCount": len(expected),
+        "expectedRemoved": sorted(expected[key] for key in removed_lookup),
         "actualNativeDllCount": len(actual),
-        "missing": [expected[key] for key in missing],
+        "missing": [effective_expected[key] for key in missing],
         "unexpected": [actual[key] for key in unexpected],
         "forbidden": forbidden,
         "baselineForbidden": baseline_forbidden,
@@ -160,11 +189,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--asset-dir", type=pathlib.Path, required=True)
     parser.add_argument("--expected-zip", type=pathlib.Path, help="Baseline ZIP; without it only forbidden DLLs are checked.")
     parser.add_argument("--expected-sha256")
+    parser.add_argument(
+        "--expected-removed-config",
+        type=pathlib.Path,
+        help="Optional baseline JSON whose expectedRemoved.<ros-distro> lists exact DLL paths intentionally removed.",
+    )
     parser.add_argument("--ros-distro", choices=tuple(FORBIDDEN_PREFIXES), required=True)
     parser.add_argument("--report", type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     if (args.expected_zip is None) != (args.expected_sha256 is None):
         parser.error("--expected-zip and --expected-sha256 go together")
+    if args.expected_removed_config is not None and args.expected_zip is None:
+        parser.error("--expected-removed-config requires --expected-zip")
     return args
 
 
@@ -174,11 +210,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.expected_zip is None:
             report = validate_forbidden_only(asset_dir=args.asset_dir.resolve(), ros_distro=args.ros_distro)
         else:
+            expected_removed = (
+                load_expected_removed(args.expected_removed_config.resolve(), args.ros_distro)
+                if args.expected_removed_config is not None
+                else ()
+            )
             report = validate_inventory(
                 asset_dir=args.asset_dir.resolve(),
                 expected_zip=args.expected_zip.resolve(),
                 expected_sha256=args.expected_sha256,
                 ros_distro=args.ros_distro,
+                expected_removed=expected_removed,
             )
     except InventoryError as error:
         report = error.report or {

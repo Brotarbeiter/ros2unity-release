@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import replace
 import hashlib
 import json
 import pathlib
@@ -25,15 +25,24 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path[:0] = [
+    str(pathlib.Path(__file__).resolve().parents[1]),
+    str(pathlib.Path(__file__).resolve().parents[1] / "package"),
+]
 from r2fu_zip import (
     MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata, require_streaming_asset_indexes,
 )
+from verify_r2fu_windows_native_loads import verify_native_dll_loads
 
 
 
 if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _release_kit_validation import (  # noqa: E402
+    kit_artifact_paths,
+    kit_file_limit,
+    validate_kit_artifact,
+)
 from _release_validation import (  # noqa: E402
     ARCHIVE_ROOT,
     ATTESTATION_NAMESPACE,
@@ -138,13 +147,24 @@ def validate_release_artifact(
             validate_archive_legal_files(members)
     except (OSError, zipfile.BadZipFile) as error:
         raise RuntimeError(f"Cannot read release ZIP '{zip_path}': {error}") from error
-    return ReleaseArtifact(ros_distro, zip_path, sha256_path, manifest_path, ros2cs_sha, ros2_for_unity_sha)
+    if platform == DEFAULT_PLATFORM:
+        verify_native_dll_loads(zip_path)
+    return ReleaseArtifact(
+        ros_distro,
+        zip_path,
+        sha256_path,
+        manifest_path,
+        ros2cs_sha,
+        ros2_for_unity_sha,
+        sha256=digest,
+        ros2cs_common_sha256=runtime_binary_hashes["Plugins/ros2cs_common.dll"],
+    )
 
 
 def validate_release_artifacts(
     artifact_root: pathlib.Path, release_tag: str, lanes: tuple[tuple[str, str], ...] = WINDOWS_LANES
 ) -> list[ReleaseArtifact]:
-    """Validate the required release set and require one common source pair across it."""
+    """Validate the required release set, matching Windows typesupport kits, and one shared source pair."""
     artifacts = [
         validate_release_artifact(artifact_root, ros_distro, release_tag, platform=platform)
         for ros_distro, platform in lanes
@@ -155,7 +175,13 @@ def validate_release_artifacts(
     r2fu_shas = {artifact.ros2_for_unity_sha for artifact in artifacts}
     if len(r2fu_shas) != 1:
         raise RuntimeError("Release artifacts use different ros2-for-unity source SHAs.")
-    return artifacts
+    paired = []
+    for artifact, (_, platform) in zip(artifacts, lanes):
+        if platform == DEFAULT_PLATFORM:
+            kit = validate_kit_artifact(artifact_root, artifact, release_tag, platform=platform)
+            artifact = replace(artifact, kit=kit)
+        paired.append(artifact)
+    return paired
 
 
 def snapshot_artifacts(
@@ -163,10 +189,13 @@ def snapshot_artifacts(
 ) -> dict[str, str]:
     digests = {}
     for distro, platform in lanes:
-        for path in artifact_paths(source, distro, platform):
+        entries = [(path, MAX_ARCHIVE_BYTES if path.suffix == ".zip" else MAX_SIDECAR_BYTES)
+                   for path in artifact_paths(source, distro, platform)]
+        if platform == DEFAULT_PLATFORM:
+            entries.extend((path, kit_file_limit(path)) for path in kit_artifact_paths(source, distro, platform))
+        for path, limit in entries:
             destination = snapshot / path.relative_to(source)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            limit = MAX_ARCHIVE_BYTES if path.suffix == ".zip" else MAX_SIDECAR_BYTES
             digest = hashlib.sha256()
             with destination.open("xb") as output:
                 for chunk in file_blocks(path, limit):
@@ -204,8 +233,8 @@ def verify_attestation(args: argparse.Namespace, snapshot: pathlib.Path) -> dict
 
 
 def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtifact]) -> list[str]:
-    """Build the explicit gh command that uploads every verified release asset."""
-    notes = "Windows standalone release for ROS 2 Humble, Jazzy, and Lyrical.\n"
+    """Build the explicit gh command that uploads every verified release asset and Windows typesupport kit."""
+    notes = "Windows standalone release and typesupport kits for ROS 2 Humble, Jazzy, and Lyrical.\n"
     if any(artifact.zip_path.parent.name == WSL2_PLATFORM for artifact in artifacts):
         notes += "Ubuntu x86_64 standalone for Jazzy, built and validated in WSL2.\n"
     notes += "\nThe release assets were verified against a signed build attestation."
@@ -228,6 +257,8 @@ def release_command(*, repo: str, release_tag: str, artifacts: list[ReleaseArtif
         command.append("--prerelease")
     for artifact in artifacts:
         command.extend([str(artifact.zip_path), str(artifact.sha256_path), str(artifact.manifest_path)])
+        if artifact.kit is not None:
+            command.extend([str(artifact.kit.zip_path), str(artifact.kit.sha256_path), str(artifact.kit.manifest_path)])
     return command
 
 

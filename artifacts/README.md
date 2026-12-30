@@ -9,7 +9,7 @@ https://github.com/Brotarbeiter/ros2-for-unity.
 
 | Path | Content | Written by |
 |---|---|---|
-| `ros2-for-unity/<distro>/windows_x86_64/` | Current canonical Windows standalone ZIP per distro, with `.sha256.txt` and `.manifest.json` | `Scripts\rebuild\rebuild_r2fu_<distro>_windows_zip.py` (`--release-tag` for a release build) |
+| `ros2-for-unity/<distro>/windows_x86_64/` | Current canonical Windows standalone ZIP and paired typesupport kit ZIP (`Ros2ForUnity_<distro>_typesupport_kit_windows_x86_64.zip`) per distro, each with `.sha256.txt` and `.manifest.json` | `Scripts\rebuild\rebuild_r2fu_<distro>_windows_zip.py` (`--release-tag` for a release build) |
 | `ros2-for-unity/jazzy/ubuntu_wsl2_x86_64/` | Current Jazzy Linux standalone ZIP built in WSL2 Ubuntu 24.04 | `Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py` |
 | `ros2-for-unity/v1.1.0/` | Published Windows ZIPs in `<distro>/windows_x86_64/`, Jazzy Ubuntu WSL2 ZIP in `jazzy/ubuntu_wsl2_x86_64/`, and `evidence/INDEX.md`. The three Windows ZIPs are the native plugin inventory baseline. | `Scripts\validate\fetch_r2fu_inventory_baseline.py` restores the Windows baseline ZIPs using the pinned SHA-256 values |
 | `ros2-for-unity/v1.0.0/` | Historical release ZIPs and `evidence/INDEX.md` | Preserved from the v1.0.0 release builds |

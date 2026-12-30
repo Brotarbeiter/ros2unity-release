@@ -35,6 +35,14 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
     ros2cs_sha = "a" * 40
     ros2_for_unity_sha = "b" * 40
 
+    def setUp(self) -> None:
+        import verify_r2fu_windows_native_loads
+        patcher = mock.patch.object(
+            verify_r2fu_windows_native_loads, "verify_native_dll_loads", return_value={"checked": 1, "failed": 0}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def write_all_artifacts(self, module, artifact_root: pathlib.Path) -> None:
         write_all_artifacts(
             module, artifact_root,
@@ -251,13 +259,13 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
             self.assertIn("--verify-tag", command)
             self.assertIn("--draft", command)
             self.assertIn(self.release_tag, command)
-            self.assertEqual(sum(path.endswith(".zip") for path in command), 3)
-            self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 3)
-            self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 3)
+            self.assertEqual(sum(path.endswith(".zip") for path in command), 6)
+            self.assertEqual(sum(path.endswith(".sha256.txt") for path in command), 6)
+            self.assertEqual(sum(path.endswith(".manifest.json") for path in command), 6)
             self.assertEqual("--prerelease" in command, module.is_prerelease_tag(self.release_tag))
 
 
-    def test_wsl2_attestation_and_upload_include_twelve_assets(self):
+    def test_wsl2_attestation_and_upload_include_twenty_one_assets(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -278,13 +286,13 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
             ]), 0)
             digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]
             all_paths = [path for path in artifact_root.glob("*/*/*") if path.is_file()]
-            self.assertEqual(len(digests), 12)
+            self.assertEqual(len(digests), 21)
             self.assertEqual(digests, {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in all_paths})
 
             lanes = (*module.WINDOWS_LANES, module.WSL2_LANE)
             artifacts = module.validate_release_artifacts(artifact_root, self.release_tag, lanes)
             command = module.release_command(repo=module.DEFAULT_REPOSITORY, release_tag=self.release_tag, artifacts=artifacts)
-            self.assertCountEqual(command[-12:], list(map(str, all_paths)))
+            self.assertCountEqual(command[-21:], list(map(str, all_paths)))
             write_release_artifact(
                 module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
                 release_tag=self.release_tag, ros2cs_sha="c" * 40, ros2_for_unity_sha="b" * 40,

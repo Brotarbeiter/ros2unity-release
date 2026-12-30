@@ -272,18 +272,22 @@ function Invoke-AssetSanity {
     }
     $inventoryReport = Join-Path -Path $reportRoot -ChildPath "native_plugin_inventory.json"
     if (Test-Path -LiteralPath $expectedZip) {
+        $inventoryArgs = @(
+            "python",
+            $nativePluginInventoryScript,
+            "--asset-dir", $assetRoot,
+            "--expected-zip", $expectedZip,
+            "--expected-sha256", $expectedSha256,
+            "--ros-distro", $RosDistro,
+            "--report", $inventoryReport
+        )
+        if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
+            $inventoryArgs += @("--expected-removed-config", $nativePluginBaselinePath)
+        }
         Invoke-RosCommand `
             -Name "native plugin inventory" `
             -WorkingDirectory $workspaceRoot `
-            -Command @(
-                "python",
-                $nativePluginInventoryScript,
-                "--asset-dir", $assetRoot,
-                "--expected-zip", $expectedZip,
-                "--expected-sha256", $expectedSha256,
-                "--ros-distro", $RosDistro,
-                "--report", $inventoryReport
-            )
+            -Command $inventoryArgs
     } elseif ($RequireNativePluginInventory -or -not [string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
         throw "Required native plugin baseline ZIP missing: $expectedZip"
     } else {

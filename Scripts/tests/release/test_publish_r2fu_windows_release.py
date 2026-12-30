@@ -35,6 +35,15 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
     ros2cs_sha = "a" * 40
     ros2_for_unity_sha = "b" * 40
 
+    def setUp(self) -> None:
+        # Fake fixture archives contain non-PE bytes; patch the source function before load_module re-imports it.
+        import verify_r2fu_windows_native_loads
+        patcher = mock.patch.object(
+            verify_r2fu_windows_native_loads, "verify_native_dll_loads", return_value={"checked": 1, "failed": 0}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def write_all_artifacts(self, module, artifact_root: pathlib.Path) -> None:
         for ros_distro in module.REQUIRED_ROS_DISTROS:
             write_release_artifact(
