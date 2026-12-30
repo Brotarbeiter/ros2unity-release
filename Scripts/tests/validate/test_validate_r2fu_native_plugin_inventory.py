@@ -329,13 +329,11 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                     expected_removed=["Plugins/Windows/x86_64/not_in_baseline.dll"],
                 )
 
-    def test_baseline_expected_removed_lists_only_python_generator_dlls(self) -> None:
+    def test_baseline_expected_removed_is_empty_for_v1_2_0(self) -> None:
         config_path = SCRIPT_PATH.parent / "native_inventory_baseline.json"
-        expected_counts = {"humble": 7, "jazzy": 9, "lyrical": 9}
-        for distro, count in expected_counts.items():
+        for distro in ("humble", "jazzy", "lyrical"):
             entries = MODULE.load_expected_removed(config_path, distro)
-            self.assertEqual(len(entries), count, distro)
-            self.assertTrue(all(e.startswith("Plugins/Windows/x86_64/") and e.endswith("__rosidl_generator_py.dll") for e in entries))
+            self.assertEqual(entries, [], distro)
 
 
 if __name__ == "__main__":

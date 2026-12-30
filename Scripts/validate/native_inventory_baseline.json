@@ -1,43 +1,10 @@
 {
-  "releaseTag": "v1.1.0",
+  "releaseTag": "v1.2.0",
   "repository": "Brotarbeiter/ros2-for-unity",
-  "localDir": "artifacts/ros2-for-unity/v1.1.0",
+  "localDir": "artifacts/ros2-for-unity/v1.2.0",
   "sha256": {
-    "humble": "fa6310404c6f3f418b33c19987c2187ce4ebdf3976113c591df5ae887990f5f1",
-    "jazzy": "25040a5326aa756d31093771ffb3e461e17a4dc0e117a14567ac488bbfb8275d",
-    "lyrical": "6d443837365b49e9d3ed8294148de7e68a7c2e013f91af9cb1fd14a9bf50fad3"
-  },
-  "expectedRemoved": {
-    "humble": [
-      "Plugins/Windows/x86_64/action_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/builtin_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rcl_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rmw_dds_common__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rosgraph_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/statistics_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/unique_identifier_msgs__rosidl_generator_py.dll"
-    ],
-    "jazzy": [
-      "Plugins/Windows/x86_64/action_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/builtin_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rcl_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rmw_dds_common__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rosgraph_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/service_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/statistics_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/type_description_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/unique_identifier_msgs__rosidl_generator_py.dll"
-    ],
-    "lyrical": [
-      "Plugins/Windows/x86_64/action_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/builtin_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rcl_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rmw_dds_common__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/rosgraph_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/service_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/statistics_msgs__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/type_description_interfaces__rosidl_generator_py.dll",
-      "Plugins/Windows/x86_64/unique_identifier_msgs__rosidl_generator_py.dll"
-    ]
+    "humble": "3c42104dad0b15cc021cb2ce36750d82cc13a26aa65918d7c9258f254d6ccee5",
+    "jazzy": "6a5d131e49178cdca0e9a36411fde10c5fa50ccf63632eb3c0ab01cb25f37850",
+    "lyrical": "d16841d3599352f4a325edcb905ee61b2d62cba43969c5a06e1c9c4c751d082a"
   }
 }
