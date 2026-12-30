@@ -66,6 +66,8 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
             validator = workspace / "Scripts/validate" / VALIDATION_SCRIPT.name
             validator.parent.mkdir(parents=True)
             shutil.copy2(VALIDATION_SCRIPT, validator)
+            for helper in VALIDATION_SCRIPT.parent.glob('_validation_*.ps1'):
+                shutil.copy2(helper, validator.parent / helper.name)
             config = {"localDir": "artifacts/baseline", "sha256": {"jazzy": "a" * 64}}
             (validator.parent / "native_inventory_baseline.json").write_text(json.dumps(config), encoding="utf-8")
             distro_dir = workspace / "artifacts/baseline/jazzy"
