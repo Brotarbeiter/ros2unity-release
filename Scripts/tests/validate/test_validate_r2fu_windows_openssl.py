@@ -13,7 +13,42 @@ ROS2CS_ROOT = SCRIPT.parents[2] / "third-party" / "ros2cs"
 ROS2CS_RESOLVER = ROS2CS_ROOT / "src/ros2cs/ros2cs_core/cmake/WindowsStandaloneOpenSSL.cmake"
 
 
-@unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja"), "CMake and Ninja are required")
+def directory_contains_openssl(directory: pathlib.Path) -> bool:
+    return any(directory.glob("libssl-*-x64.dll")) or any(directory.glob("libcrypto-*-x64.dll"))
+
+
+def find_tool(tool: str, *, require_no_openssl: bool = False) -> pathlib.Path | None:
+    """Locate cmake/ninja, preferring a directory without bundled OpenSSL DLLs for synthetic tests."""
+    exe_name = f"{tool}.exe" if os.name == "nt" else tool
+    candidates: list[pathlib.Path] = []
+    which_hit = shutil.which(tool)
+    if which_hit:
+        candidates.append(pathlib.Path(which_hit))
+    if os.name == "nt":
+        if tool == "cmake":
+            candidates.extend(sorted(pathlib.Path(r"C:\Program Files\CMake\bin").glob(exe_name)))
+            candidates.extend(sorted(pathlib.Path(r"C:\Program Files\Microsoft Visual Studio").glob(
+                f"*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/{exe_name}"
+            )))
+        elif tool == "ninja":
+            candidates.extend(sorted(pathlib.Path(r"C:\Program Files\Microsoft Visual Studio").glob(
+                f"*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/{exe_name}"
+            )))
+    seen: set[pathlib.Path] = set()
+    fallback: pathlib.Path | None = None
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        if not directory_contains_openssl(resolved.parent):
+            return resolved
+        if fallback is None:
+            fallback = resolved
+    return None if require_no_openssl else fallback
+
+
+@unittest.skipUnless(find_tool("cmake") and find_tool("ninja"), "CMake and Ninja are required")
 class WindowsOpenSSLPreflightTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -30,7 +65,12 @@ class WindowsOpenSSLPreflightTest(unittest.TestCase):
         return directory
 
     def run_preflight(self, distro, *search_paths, arguments=()):
-        tool_paths = [pathlib.Path(shutil.which(tool)).parent for tool in ("cmake", "ninja")]
+        require_clean = "--ros2cs-root" not in arguments
+        cmake_path = find_tool("cmake", require_no_openssl=require_clean)
+        ninja_path = find_tool("ninja", require_no_openssl=require_clean)
+        if cmake_path is None or ninja_path is None:
+            self.skipTest("CMake/Ninja without bundled OpenSSL DLLs are required for legacy probe isolation")
+        tool_paths = [cmake_path.parent, ninja_path.parent]
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("CMAKE_")}
         env.pop("PIXI_ENVIRONMENT_NAME", None)
         env["CMAKE_PREFIX_PATH"] = str(self.ros_root)

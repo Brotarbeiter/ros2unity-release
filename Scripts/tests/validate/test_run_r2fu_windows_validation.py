@@ -17,14 +17,26 @@ WORKSPACE_ROOT = pathlib.Path(__file__).resolve().parents[3]
 VALIDATION_SCRIPT = WORKSPACE_ROOT / "Scripts" / "validate" / "run_r2fu_windows_validation.ps1"
 
 
+def powershell_engines() -> list[str]:
+    engines = []
+    for candidate in ("powershell", "pwsh"):
+        if shutil.which(candidate):
+            engines.append(candidate)
+    return engines
+
+
 @unittest.skipUnless(__import__("os").name == "nt", "Windows PowerShell validation script")
 class RunR2FUWindowsValidationTest(unittest.TestCase):
     def test_r2fu_build_script_bounds_nested_parallelism(self):
-        build_script = WORKSPACE_ROOT / "third-party" / "ros2-for-unity" / "build.ps1"
+        r2fu_root = WORKSPACE_ROOT / "third-party" / "ros2-for-unity"
+        build_script = r2fu_root / "build.ps1"
         text = build_script.read_text(encoding="utf-8")
+        # R2FU split helper functions out of build.ps1 into scripts/build_helpers.ps1.
+        helpers_script = r2fu_root / "scripts" / "build_helpers.ps1"
+        combined = text + ("\n" + helpers_script.read_text(encoding="utf-8") if helpers_script.is_file() else "")
 
-        self.assertIn("function Resolve-Ros2csParallelWorkers", text)
-        self.assertIn("$Env:ROS2CS_PARALLEL_WORKERS", text)
+        self.assertIn("function Resolve-Ros2csParallelWorkers", combined)
+        self.assertIn("$Env:ROS2CS_PARALLEL_WORKERS", combined)
         self.assertIn("--parallel-workers", text)
         self.assertRegex(text, r'"--parallel-workers",\s*"1"')
         self.assertIn('$env:MAKEFLAGS = "-j$ros2csParallelWorkers -l$ros2csParallelWorkers"', text)
@@ -61,20 +73,26 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
             zip_name = "Ros2ForUnity_jazzy_standalone_windows_x86_64.zip"
             (distro_dir / zip_name).touch()
             expected_zip = distro_dir / "windows_x86_64" / zip_name
-            command = [
-                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(validator),
-                "-RosDistro", "jazzy", "-RequireNativePluginInventory",
-            ]
+            engines = powershell_engines()
+            self.assertTrue(engines, "At least one PowerShell engine is required")
+            for engine in engines:
+                with self.subTest(engine=engine):
+                    command = [
+                        engine, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(validator),
+                        "-RosDistro", "jazzy", "-RequireNativePluginInventory",
+                    ]
+                    if expected_zip.exists():
+                        expected_zip.unlink()
 
-            missing = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
-            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
-            self.assertIn("Required native plugin baseline ZIP missing:", missing.stderr)
+                    missing = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
+                    self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+                    self.assertIn("Required native plugin baseline ZIP missing:", missing.stderr)
 
-            expected_zip.parent.mkdir()
-            expected_zip.touch()
-            present = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
-            self.assertEqual(present.returncode, 1, present.stdout + present.stderr)
-            self.assertIn("ros2-for-unity repository not found", present.stderr)
+                    expected_zip.parent.mkdir(parents=True, exist_ok=True)
+                    expected_zip.touch()
+                    present = subprocess.run(command, cwd=workspace, capture_output=True, text=True)
+                    self.assertEqual(present.returncode, 1, present.stdout + present.stderr)
+                    self.assertIn("ros2-for-unity repository not found", present.stderr)
 
     def test_dry_run_uses_an_isolated_run_root(self):
         run_root = WORKSPACE_ROOT / ".build" / "test-r2fu-isolated-validation"
@@ -161,7 +179,7 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
             drive = pathlib.PureWindowsPath(mapped_root).drive.upper()
             self.assertNotIn(f"{drive}\\: =>", subst_output)
 
-    def run_cached_compiler_gate(self, cached_compiler, selected_compiler):
+    def run_cached_compiler_gate(self, cached_compiler, selected_compiler, engine="powershell"):
         text = VALIDATION_SCRIPT.read_text(encoding="utf-8-sig")
         function = re.search(r"^function Assert-CachedCompilersMatch \{.*?^\}$", text, re.MULTILINE | re.DOTALL).group(0)
         with tempfile.TemporaryDirectory() as directory:
@@ -178,28 +196,34 @@ class RunR2FUWindowsValidationTest(unittest.TestCase):
                 encoding="utf-8",
             )
             return subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                [engine, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
                 check=False,
                 capture_output=True,
                 text=True,
             )
 
     def test_cached_compiler_gate_accepts_the_selected_compiler(self):
-        completed = self.run_cached_compiler_gate(
-            "C:/VS/2022/VC/Tools/MSVC/14.44/bin/Hostx64/x64/cl.exe",
-            r"c:\vs\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
-        )
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        for engine in powershell_engines():
+            with self.subTest(engine=engine):
+                completed = self.run_cached_compiler_gate(
+                    "C:/VS/2022/VC/Tools/MSVC/14.44/bin/Hostx64/x64/cl.exe",
+                    r"c:\vs\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
+                    engine=engine,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     def test_cached_compiler_gate_rejects_another_compiler(self):
-        completed = self.run_cached_compiler_gate(
-            "C:/VS/18/VC/Tools/MSVC/14.51/bin/Hostx64/x64/cl.exe",
-            r"C:\VS\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
-        )
-        self.assertNotEqual(completed.returncode, 0)
-        output = completed.stdout + completed.stderr
-        self.assertIn("Toolchain mismatch", output)
-        self.assertIn("-Clean", output)
+        for engine in powershell_engines():
+            with self.subTest(engine=engine):
+                completed = self.run_cached_compiler_gate(
+                    "C:/VS/18/VC/Tools/MSVC/14.51/bin/Hostx64/x64/cl.exe",
+                    r"C:\VS\2022\VC\Tools\MSVC\14.44\bin\Hostx64\x64\cl.exe",
+                    engine=engine,
+                )
+                self.assertNotEqual(completed.returncode, 0)
+                output = completed.stdout + completed.stderr
+                self.assertIn("Toolchain mismatch", output)
+                self.assertIn("-Clean", output)
 
 
 if __name__ == "__main__":

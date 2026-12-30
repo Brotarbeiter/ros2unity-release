@@ -15,6 +15,7 @@ import argparse
 import html
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,17 +90,41 @@ def require_source_paths(r2fu_root: Path) -> tuple[Path, Path]:
     return bootstrap_source, initializer_source
 
 
+def initializer_partial_sources(initializer_source: Path) -> list[Path]:
+    """Return ROS2ForUnity.cs and sibling ROS2ForUnity.*.cs partial files in deterministic order."""
+    directory = initializer_source.parent
+    siblings = sorted(directory.glob("ROS2ForUnity.*.cs"))
+    return [initializer_source, *siblings]
+
+
 def validate_initializer_order(initializer_source: Path) -> None:
     """Require the registration seal to occur before the first Ros2cs.Init call."""
-    source = initializer_source.read_text(encoding="utf-8")
     seal = "Ros2ForUnityNativePluginBootstrap.SealNativeLibraryRegistration();"
     init = "Ros2cs.Init();"
-    seal_index = source.find(seal)
-    init_index = source.find(init)
-    if seal_index < 0:
+    candidates = initializer_partial_sources(initializer_source)
+    seal_hits: list[tuple[Path, int]] = []
+    init_hits: list[tuple[Path, int]] = []
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        source = candidate.read_text(encoding="utf-8")
+        seal_hits.extend((candidate, match.start()) for match in re.finditer(re.escape(seal), source))
+        init_hits.extend((candidate, match.start()) for match in re.finditer(re.escape(init), source))
+    if not seal_hits:
         raise RuntimeError(f"R2FU initializer does not seal native plugin registration: {initializer_source}")
-    if init_index < 0:
+    if not init_hits:
         raise RuntimeError(f"R2FU initializer does not call Ros2cs.Init: {initializer_source}")
+    if len(seal_hits) != 1 or len(init_hits) != 1:
+        raise RuntimeError(
+            "Expected exactly one SealNativeLibraryRegistration and one Ros2cs.Init call "
+            f"across {[path.name for path in candidates]}."
+        )
+    seal_file, seal_index = seal_hits[0]
+    init_file, init_index = init_hits[0]
+    if seal_file != init_file:
+        raise RuntimeError(
+            f"Cannot verify seal-before-init order across split partial files: {seal_file.name} vs {init_file.name}."
+        )
     if seal_index > init_index:
         raise RuntimeError("R2FU seals native plugin registration after Ros2cs.Init.")
 

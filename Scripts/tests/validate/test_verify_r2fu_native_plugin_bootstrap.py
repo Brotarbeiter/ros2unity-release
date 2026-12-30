@@ -81,6 +81,47 @@ class R2fuNativePluginBootstrapCompileSurfaceTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "after Ros2cs.Init"):
                 module.validate_initializer_order(initializer)
 
+    def test_initializer_order_supports_partial_move_and_rejects_cross_file_split(self):
+        """Accept seal-before-init moved together into a partial, and fail closed if separated."""
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = Path(directory)
+            bootstrap = root / module.BOOTSTRAP_RELATIVE_PATH
+            initializer = root / module.INITIALIZER_RELATIVE_PATH
+            env_partial = initializer.parent / "ROS2ForUnity.Environment.cs"
+            bootstrap.parent.mkdir(parents=True, exist_ok=True)
+            bootstrap.write_text("public static class Ros2ForUnityNativePluginBootstrap { }\n", encoding="utf-8")
+            initializer.write_text("public partial class ROS2ForUnity { }\n", encoding="utf-8")
+            env_partial.write_text(
+                "Ros2ForUnityNativePluginBootstrap.SealNativeLibraryRegistration();\nRos2cs.Init();\n",
+                encoding="utf-8",
+            )
+            module.validate_initializer_order(initializer)
+
+            initializer.write_text("Ros2ForUnityNativePluginBootstrap.SealNativeLibraryRegistration();\n", encoding="utf-8")
+            env_partial.write_text("Ros2cs.Init();\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "split partial files"):
+                module.validate_initializer_order(initializer)
+
+    def test_initializer_order_rejects_duplicate_calls_in_same_file(self):
+        """Reject repeated Seal or Init calls within the same initializer file."""
+        module = load_module()
+        seal = "Ros2ForUnityNativePluginBootstrap.SealNativeLibraryRegistration();"
+        init = "Ros2cs.Init();"
+        for label, body in (
+            ("duplicate seal", f"{seal}\n{seal}\n{init}\n"),
+            ("duplicate init", f"{seal}\n{init}\n{init}\n"),
+        ):
+            with self.subTest(label=label), workspace_tempdir() as directory:
+                root = Path(directory)
+                bootstrap = root / module.BOOTSTRAP_RELATIVE_PATH
+                initializer = root / module.INITIALIZER_RELATIVE_PATH
+                bootstrap.parent.mkdir(parents=True, exist_ok=True)
+                bootstrap.write_text("public static class Ros2ForUnityNativePluginBootstrap { }\n", encoding="utf-8")
+                initializer.write_text(body, encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "Expected exactly one"):
+                    module.validate_initializer_order(initializer)
+
     def test_compile_project_references_real_bootstrap_and_generated_catalog_probe(self):
         """Generate a project whose compilation fails if the public registration facade disappears."""
         module = load_module()
