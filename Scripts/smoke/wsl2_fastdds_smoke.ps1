@@ -3,8 +3,11 @@ param(
     [string]$WorkspaceRoot = "",
     [string]$ProjectPath = "",
     [string]$WorkRoot = "",
+    [string]$WslDistro = "Ubuntu",
     [string]$DomainId = "133",
     [string]$ServerPort = "11811",
+    [string]$PublishTopic = "r2fu_wsl2_fastdds_r2fu_to_wsl",
+    [string]$SubscribeTopic = "r2fu_wsl2_fastdds_wsl_to_r2fu",
     [switch]$SkipRuntime,
     [switch]$SkipPlayStop
 )
@@ -24,18 +27,94 @@ if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
     $WorkRoot = Join-Path $WorkspaceRoot ".build\wsl2-r2fu-runtime-smoke"
 }
 
-$PublishTopic = "r2fu_wsl2_fastdds_r2fu_to_wsl"
-$SubscribeTopic = "r2fu_wsl2_fastdds_wsl_to_r2fu"
 $PublishMarker = "r2fu_to_wsl_discovery_server"
 $SubscribeMarker = "wsl_to_r2fu_discovery_server"
 $WslRosEnvWindows = Join-Path $WorkspaceRoot ".build\wsl2-discovery-test\wsl_ros_env.sh"
 $WslRosEnv = ""
+$WslRunToken = "r2fu_smoke_" + [guid]::NewGuid().ToString("N")
+
+function ConvertTo-BashSingleQuoted {
+    param([string]$Value)
+    return "'" + $Value.Replace("'", "'\''") + "'"
+}
 
 function Require-Path {
     param([string]$Path, [string]$Label)
     if (-not (Test-Path -LiteralPath $Path)) {
         throw "$Label not found: $Path"
     }
+}
+
+function Write-WslShellScript {
+    param([string]$Path, [string]$Content)
+    $normalized = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
+    [System.IO.File]::WriteAllText($Path, $normalized, (New-Object System.Text.UTF8Encoding($false)))
+    $wslScriptPath = (& wsl.exe -d $WslDistro -e wslpath -a $Path).Trim()
+    if ([string]::IsNullOrWhiteSpace($wslScriptPath)) {
+        throw "Could not convert WSL script path: $Path"
+    }
+    return $wslScriptPath
+}
+
+function Stop-WslTrackedProcess {
+    param([string]$PidFile)
+    if ([string]::IsNullOrWhiteSpace($PidFile) -or -not (Test-Path -LiteralPath $PidFile)) {
+        return
+    }
+    $pidText = Get-Content -Raw -LiteralPath $PidFile -ErrorAction SilentlyContinue
+    if ($null -eq $pidText) {
+        return
+    }
+    $pidValue = $pidText.Trim()
+    if ($pidValue -notmatch '^[0-9]+$') {
+        return
+    }
+    $stopScriptPath = "$PidFile.stop.sh"
+    $tokenLiteral = ConvertTo-BashSingleQuoted $WslRunToken
+    $stopScript = @"
+set +e
+pid='$pidValue'
+token=$tokenLiteral
+if [ -r "/proc/`$pid/environ" ] && tr '\0' '\n' < "/proc/`$pid/environ" | grep -Fxq "R2FU_SMOKE_RUN_ID=`$token"; then
+  pgid=`$(ps -o pgid= -p "`$pid" 2>/dev/null | tr -d ' ')
+  if [ "`$pgid" = "`$pid" ]; then
+    kill -KILL -- "-`$pid" 2>/dev/null || true
+  else
+    kill -KILL "`$pid" 2>/dev/null || true
+  fi
+fi
+"@
+    try {
+        $stopScriptWsl = Write-WslShellScript -Path $stopScriptPath -Content $stopScript
+        & wsl.exe -d $WslDistro -e bash $stopScriptWsl 2>$null | Out-Null
+    } catch {}
+    Remove-Item -LiteralPath $stopScriptPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+}
+
+function New-WslTrackedLauncher {
+    param(
+        [string]$ScriptPath,
+        [string]$PidFile,
+        [string[]]$CommandArguments
+    )
+    $pidFileWsl = (& wsl.exe -d $WslDistro -e wslpath -a $PidFile).Trim()
+    if ([string]::IsNullOrWhiteSpace($pidFileWsl)) {
+        throw "Could not convert WSL PID file path: $PidFile"
+    }
+    $tokenLiteral = ConvertTo-BashSingleQuoted $WslRunToken
+    $pidFileLiteral = ConvertTo-BashSingleQuoted $pidFileWsl
+    $execLine = ($CommandArguments | ForEach-Object { ConvertTo-BashSingleQuoted $_ }) -join " "
+    $content = @"
+set -eo pipefail
+export R2FU_SMOKE_RUN_ID=$tokenLiteral
+export ROS_DOMAIN_ID=$(ConvertTo-BashSingleQuoted $DomainId)
+export RMW_IMPLEMENTATION='rmw_fastrtps_cpp'
+export ROS_DISCOVERY_SERVER=$(ConvertTo-BashSingleQuoted "127.0.0.1:$ServerPort")
+echo `$`$ > $pidFileLiteral
+exec $execLine
+"@
+    return Write-WslShellScript -Path $ScriptPath -Content $content
 }
 
 function Wait-ProcessOrKill {
@@ -45,7 +124,7 @@ function Wait-ProcessOrKill {
         [string]$Label
     )
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
-        try { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $Process.Id /T /F 2>$null | Out-Null } catch {}
         throw "$Label timed out after $TimeoutSeconds seconds"
     }
     $Process.Refresh()
@@ -54,7 +133,7 @@ function Wait-ProcessOrKill {
 
 function Invoke-WslRos2 {
     param([string[]]$Arguments)
-    $output = & wsl.exe -d Ubuntu -- env `
+    $output = & wsl.exe -d $WslDistro -e env `
         "ROS_DOMAIN_ID=$DomainId" `
         "RMW_IMPLEMENTATION=rmw_fastrtps_cpp" `
         "ROS_DISCOVERY_SERVER=127.0.0.1:$ServerPort" `
@@ -67,17 +146,13 @@ function Invoke-WslRos2 {
 }
 
 function Start-FastDdsServer {
-    param([string]$OutLog, [string]$ErrLog)
+    param([string]$OutLog, [string]$ErrLog, [string]$ScriptPath, [string]$PidFile)
+    $launcherWsl = New-WslTrackedLauncher `
+        -ScriptPath $ScriptPath `
+        -PidFile $PidFile `
+        -CommandArguments @("bash", $WslRosEnv, "fastdds", "discovery", "-i", "0", "-l", "0.0.0.0", "-p", $ServerPort)
     return Start-Process -FilePath "wsl.exe" `
-        -ArgumentList @(
-            "-d", "Ubuntu", "--",
-            "env",
-            "ROS_DOMAIN_ID=$DomainId",
-            "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
-            "ROS_DISCOVERY_SERVER=127.0.0.1:$ServerPort",
-            "bash", $WslRosEnv,
-            "fastdds", "discovery", "-i", "0", "-l", "0.0.0.0", "-p", $ServerPort
-        ) `
+        -ArgumentList @("-d", $WslDistro, "-e", "setsid", "bash", $launcherWsl) `
         -RedirectStandardOutput $OutLog `
         -RedirectStandardError $ErrLog `
         -WindowStyle Hidden `
@@ -156,7 +231,7 @@ function Remove-StaleUnityLock {
 Require-Path $UnityEditor "Unity editor"
 Require-Path $ProjectPath "Unity smoke project"
 Require-Path $WslRosEnvWindows "WSL ROS env helper"
-$WslRosEnv = (& wsl.exe -d Ubuntu -- wslpath -a $WslRosEnvWindows).Trim()
+$WslRosEnv = (& wsl.exe -d $WslDistro -e wslpath -a $WslRosEnvWindows).Trim()
 if ([string]::IsNullOrWhiteSpace($WslRosEnv)) {
     throw "Could not convert WSL ROS env helper path: $WslRosEnvWindows"
 }
@@ -172,16 +247,21 @@ if (Test-Path -LiteralPath $WorkRoot) {
 }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 
-$WslIp = (wsl.exe -d Ubuntu -- bash -lc "hostname -I | awk '{print `$1}'").Trim()
+$WslIp = (& wsl.exe -d $WslDistro -e bash -lc "hostname -I | awk '{print `$1}'").Trim()
 if ([string]::IsNullOrWhiteSpace($WslIp)) {
     throw "Could not determine WSL IP"
 }
 
 $serverOut = Join-Path $WorkRoot "fastdds-server.out.log"
 $serverErr = Join-Path $WorkRoot "fastdds-server.err.log"
-$server = Start-FastDdsServer -OutLog $serverOut -ErrLog $serverErr
+$serverScript = Join-Path $WorkRoot "fastdds-server.sh"
+$serverPidFile = Join-Path $WorkRoot "fastdds-server.pid"
+$wslEchoScript = Join-Path $WorkRoot "wsl-echo.sh"
+$wslEchoPidFile = Join-Path $WorkRoot "wsl-echo.pid"
+$server = Start-FastDdsServer -OutLog $serverOut -ErrLog $serverErr -ScriptPath $serverScript -PidFile $serverPidFile
 $unityRuntime = $null
 $unityPlayStop = $null
+$wslEcho = $null
 
 try {
     Start-Sleep -Seconds 5
@@ -195,17 +275,12 @@ try {
         $wslEchoOut = Join-Path $WorkRoot "wsl-echo-r2fu-to-wsl.out.log"
         $wslEchoErr = Join-Path $WorkRoot "wsl-echo-r2fu-to-wsl.err.log"
 
+        $wslEchoLauncherWsl = New-WslTrackedLauncher `
+            -ScriptPath $wslEchoScript `
+            -PidFile $wslEchoPidFile `
+            -CommandArguments @("bash", $WslRosEnv, "timeout", "120", "ros2", "topic", "echo", "--once", "/$PublishTopic", "std_msgs/msg/String")
         $wslEcho = Start-Process -FilePath "wsl.exe" `
-            -ArgumentList @(
-                "-d", "Ubuntu", "--",
-                "env",
-                "ROS_DOMAIN_ID=$DomainId",
-                "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
-                "ROS_DISCOVERY_SERVER=127.0.0.1:$ServerPort",
-                "bash", $WslRosEnv,
-                "timeout", "120",
-                "ros2", "topic", "echo", "--once", "/$PublishTopic", "std_msgs/msg/String"
-            ) `
+            -ArgumentList @("-d", $WslDistro, "-e", "setsid", "bash", $wslEchoLauncherWsl) `
             -RedirectStandardOutput $wslEchoOut `
             -RedirectStandardError $wslEchoErr `
             -WindowStyle Hidden `
@@ -278,12 +353,20 @@ try {
 }
 finally {
     if ($unityRuntime -ne $null -and -not $unityRuntime.HasExited) {
-        try { Stop-Process -Id $unityRuntime.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityRuntime.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($unityPlayStop -ne $null -and -not $unityPlayStop.HasExited) {
-        try { Stop-Process -Id $unityPlayStop.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityPlayStop.Id /T /F 2>$null | Out-Null } catch {}
     }
-    try { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue } catch {}
+    if ($wslEcho -ne $null -and -not $wslEcho.HasExited) {
+        try { & taskkill /PID $wslEcho.Id /T /F 2>$null | Out-Null } catch {}
+    }
+    if ($server -ne $null -and -not $server.HasExited) {
+        try { & taskkill /PID $server.Id /T /F 2>$null | Out-Null } catch {}
+    }
+    # Terminate only the Linux process groups launched by this smoke run (verified by run token).
+    Stop-WslTrackedProcess -PidFile $wslEchoPidFile
+    Stop-WslTrackedProcess -PidFile $serverPidFile
     Write-Host "--- fastdds server stdout ---"
     Get-Content -Raw -LiteralPath $serverOut -ErrorAction SilentlyContinue | Write-Host
     Write-Host "--- fastdds server stderr ---"

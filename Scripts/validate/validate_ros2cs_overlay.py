@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import locale
 import os
 from pathlib import Path
 import subprocess
@@ -99,7 +100,7 @@ def capture_overlay_environment(install_base: Path, environment: dict[str, str])
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            encoding="utf-8",
+            encoding=locale.getpreferredencoding(False),
             errors="replace",
         )
     finally:

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "benchmark" / "run_spin_benchmark_ab.py"
@@ -158,6 +159,62 @@ class RunSpinBenchmarkAbTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(RuntimeError, "invalid"):
             module.validate_spin_duration_capacity({"metrics": {}}, "A", 1, "idle")
+
+    def test_run_timeout_seconds_validation(self):
+        module = load_module()
+        args = module.parse_args([
+            "--source-a", ".", "--source-b", ".",
+            "--install-a", "a", "--install-b", "b",
+            "--output-dir", "out", "--run-timeout-seconds", "45",
+        ])
+        self.assertEqual(args.run_timeout_seconds, 45)
+        with self.assertRaises(SystemExit):
+            module.parse_args([
+                "--source-a", ".", "--source-b", ".",
+                "--install-a", "a", "--install-b", "b",
+                "--output-dir", "out", "--run-timeout-seconds", "0",
+            ])
+
+    def test_run_one_kills_hung_process_tree_and_reads_utf8_bom_json(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install = root / "install"
+            dll = install / "lib" / "ros2cs_spin_benchmarks" / "dotnet" / "ros2cs_spin_benchmark.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_text("", encoding="utf-8")
+            variant = module.Variant("A", root, install, "abc123", False, "clean")
+            output_path = root / "out" / "rep-01-A.json"
+
+            hung_proc = mock.Mock()
+            hung_proc.pid = 9876
+            hung_proc.wait.side_effect = [module.subprocess.TimeoutExpired(["dotnet"], 7), -1]
+            with (
+                mock.patch.object(module.subprocess, "Popen", return_value=hung_proc),
+                mock.patch.object(module, "kill_process_tree") as kill_tree,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "timed out after 7s"):
+                    module.run_one(variant, "jazzy", "wait-set", 1, "low", 1, 1, output_path, None, timeout_seconds=7)
+            kill_tree.assert_called_once_with(9876)
+
+            bom_payload = {
+                "status": "PASS",
+                "commit": "abc123",
+                "sourceDirty": "false",
+                "metrics": {
+                    "spinDurationCapacityExpansions": 0,
+                    "allocationBytesPerSpin": 0.0,
+                    "throughputMessagesPerSecond": 100.0,
+                    "spinDurationP95Ms": 0.5,
+                    "latencyP95Ms": 1.0,
+                },
+            }
+            output_path.write_text(module.json.dumps(bom_payload), encoding="utf-8-sig")
+            ok_proc = mock.Mock()
+            ok_proc.wait.return_value = 0
+            with mock.patch.object(module.subprocess, "Popen", return_value=ok_proc):
+                result = module.run_one(variant, "jazzy", "wait-set", 1, "low", 1, 1, output_path, None, timeout_seconds=7)
+            self.assertEqual(result["status"], "PASS")
 
 
 if __name__ == "__main__":

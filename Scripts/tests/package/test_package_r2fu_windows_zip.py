@@ -446,6 +446,47 @@ class PackageR2FUWindowsArtifactZipTest(unittest.TestCase):
                     ros2_for_unity_sha="b" * 40,
                 )
 
+    def test_rejects_abi_test_interfaces_before_replacing_outputs(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            write_required_asset_files(asset_dir)
+            r2fu_root = root / "r2fu"
+            write_legal_files(r2fu_root)
+            output = root / "out"
+            args = {
+                "asset_dir": asset_dir,
+                "output_dir": output,
+                "check_required": False,
+                "ros2_for_unity_root": r2fu_root,
+            }
+            previous = module.package_asset(**args)
+            previous_files = {
+                path: path.read_bytes() for path in (previous.zip_path, previous.sha256_path, previous.manifest_path)
+            }
+
+            leaked = asset_dir / "Plugins" / "ros2cs_abi_test_interfaces_assembly.dll"
+            leaked.write_text("fixture", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "ros2cs_abi_test_interfaces"):
+                module.package_asset(**args)
+            self.assertEqual(set(output.iterdir()), set(previous_files))
+            for path, expected in previous_files.items():
+                self.assertEqual(path.read_bytes(), expected)
+
+    def test_validate_runtime_closure_rejects_abi_test_interfaces(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            root = pathlib.Path(directory)
+            asset_dir = root / "Ros2ForUnity"
+            for name in module.required_files_for_distro("jazzy"):
+                target = (root if name.startswith("StreamingAssets/") else asset_dir) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            (asset_dir / "Plugins" / "Windows" / "x86_64" / "ros2cs_abi_test_interfaces__rosidl_typesupport_c.dll").touch()
+            with self.assertRaisesRegex(RuntimeError, "Forbidden test-fixture files"):
+                module.validate_runtime_closure(asset_dir, "jazzy")
+
 
 if __name__ == "__main__":
     unittest.main()

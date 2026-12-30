@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,28 @@ MARKER_PLAYER_RUN = "R2FU_UNITY_PLAYER_RUN_PASS"
 MARKER_SAME_PROCESS_LIFECYCLE = "R2FU_SAME_PROCESS_INIT_SHUTDOWN_INIT_PASS"
 MARKER_INTERNAL_PUBSUB = "R2FU_INTERNAL_PUBSUB_PASS"
 MARKER_EXTERNAL_ECHO = "R2FU_EXTERNAL_ROS2_ECHO_PASS"
+PLAYER_LOG_FORBIDDEN_PATTERNS = (
+    "DllNotFoundException",
+    "UnsatisfiedLinkError",
+)
 EXIT_SUCCESS = 0
+
+
+def find_native_load_errors(log_path: Path) -> list[str]:
+    if not log_path.exists():
+        return []
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    return [pattern for pattern in PLAYER_LOG_FORBIDDEN_PATTERNS if pattern in text]
+
+
+def assert_no_native_load_errors(log_path: Path) -> None:
+    if not log_path.exists():
+        raise RuntimeError(f"Player log not found for native load check: {log_path}")
+    found = find_native_load_errors(log_path)
+    if found:
+        raise RuntimeError(
+            f"Native library load error marker(s) found in {log_path}: {', '.join(found)}"
+        )
 EXIT_FAILURE = 1
 EXIT_UNVERIFIED = 2
 
@@ -297,28 +319,41 @@ def run_logged(
     timeout_seconds: int,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    # Stream directly to a log file and kill the full process tree on timeout so lingering
+    # grandchildren (for example Unity crash reporters) cannot block communicate() or leak.
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    timed_out = False
     with log_path.open("w", encoding="utf-8", errors="replace") as log:
         log.write(f"==> {name}\n")
         log.write(f"cwd: {cwd}\n")
         log.write("cmd: " + " ".join(command) + "\n\n")
         log.flush()
-        process = subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=str(cwd),
             env=env,
             text=True,
-            stdout=subprocess.PIPE,
+            stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=timeout_seconds,
         )
-        log.write(process.stdout or "")
+        try:
+            process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_process_tree(process.pid)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            log.write(f"\ntimedOutAfterSeconds: {timeout_seconds}\n")
         log.write(f"\nexitCode: {process.returncode}\n")
         log.write(f"elapsedSeconds: {time.monotonic() - started:.3f}\n")
+    if timed_out:
+        raise RuntimeError(f"{name} timed out after {timeout_seconds} seconds. See {log_path}")
     if process.returncode != 0:
         raise RuntimeError(f"{name} failed with exit code {process.returncode}. See {log_path}")
-    return process
+    return subprocess.CompletedProcess(command, process.returncode, stdout="")
 
 
 def sanitized_unity_env() -> tuple[dict[str, str], dict[str, str | None]]:
@@ -740,7 +775,7 @@ def build_linux_player_command(
     if rmw_implementation:
         clean_environment.append(f"RMW_IMPLEMENTATION={rmw_implementation}")
     return (
-        "env -i "
+        "exec env -i "
         + " ".join(shlex.quote(value) for value in clean_environment)
         + " "
         + f"{shlex.quote(player_linux_path)} -batchmode -nographics -logFile {shlex.quote(log_linux_path)} "
@@ -757,24 +792,44 @@ def launch_zenoh_router(
     # Launch via the ROS env wrapper so zenohc.dll and friends are on PATH. The router
     # listens on localhost:7447 by default, which the default rmw_zenoh session config
     # connects to, so co-located peers discover each other without further config.
-    log = router_log.open("w", encoding="utf-8", errors="replace")
     command = [sys.executable, str(enter_env), "--quiet", "--", str(router_exe)]
-    return subprocess.Popen(
-        command,
-        cwd=str(WORKSPACE_ROOT),
-        text=True,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
+    with router_log.open("w", encoding="utf-8", errors="replace") as log:
+        return subprocess.Popen(
+            command,
+            cwd=str(WORKSPACE_ROOT),
+            text=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
 
 
 def kill_process_tree(pid: int) -> None:
-    subprocess.run(
-        ["taskkill", "/PID", str(pid), "/T", "/F"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def stop_linux_process(wsl_distro: str, pattern: str) -> None:
+    """Terminate lingering Linux processes inside WSL2 matching one run-scoped regex."""
+    try:
+        subprocess.run(
+            ["wsl.exe", "-d", wsl_distro, "-e", "pkill", "-KILL", "-f", "--", pattern],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def run_bounded_to_file(
@@ -784,6 +839,7 @@ def run_bounded_to_file(
     log_path: Path,
     timeout_seconds: int,
     env: dict[str, str] | None,
+    wsl_cleanup: tuple[str, str] | None = None,
 ) -> subprocess.Popen[str]:
     # Write child output to a file (not a PIPE) and bound the run by killing the whole
     # process tree on timeout. This avoids subprocess.run() blocking forever in communicate()
@@ -801,6 +857,8 @@ def run_bounded_to_file(
             proc.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
             kill_process_tree(proc.pid)
+            if wsl_cleanup is not None:
+                stop_linux_process(wsl_cleanup[0], wsl_cleanup[1])
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -861,6 +919,7 @@ def run_external_echo(
             log_path,
             timeout_seconds,
             env,
+            wsl_cleanup=(args.wsl2_distro, re.escape(topic)),
         )
     enter_env = require_file(args.enter_env, f"Enter-Ros2{args.ros_distro.capitalize()}Env.py")
     if args.ros2_python.is_file() and args.ros2_script.is_file():
@@ -1136,6 +1195,7 @@ def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Player failed to exit gracefully within 20 seconds") from exc
         require_success_exit_code(player_exit, "Player")
+        assert_no_native_load_errors(unity_player_log)
 
         summary["verdict"] = args.success_verdict
         return_code = EXIT_SUCCESS
@@ -1146,7 +1206,10 @@ def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip
     finally:
         if player is not None:
             if player.poll() is None:
-                player.terminate()
+                # Kill the full Windows process tree so Player child processes do not linger.
+                kill_process_tree(player.pid)
+                if args.target == "linux":
+                    stop_linux_process(args.wsl2_distro, re.escape(f"/{run_id}/Player/R2FUPlayerSmoke.x86_64"))
                 try:
                     player.wait(timeout=10)
                 except subprocess.TimeoutExpired:
@@ -1167,6 +1230,7 @@ def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip
         summary["markers"] = collect_markers(
             [unity_editor_log, unity_build_log, unity_player_log, ros_echo_log]
         )
+        summary["nativeLoadErrors"] = find_native_load_errors(unity_player_log)
         write_summary(summary_path, summary)
         print(f"Validation summary written to: {summary_path}")
         print(f"Verdict: {summary['verdict']}")

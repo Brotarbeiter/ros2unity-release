@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -117,6 +118,137 @@ class WslPackagingStepTest(unittest.TestCase):
 
             self.assertEqual(completed.returncode, 3, completed.stdout + completed.stderr)
             self.assertFalse(zip_path.exists())
+
+    def test_build_wsl_script_includes_trap_cleanup_and_merge_install_tests(self):
+        script = load_module().build_wsl_script(
+            workspace_name="r2fu-test-jazzy",
+            r2fu_source_wsl="/mnt/d/r2fu",
+            ros2cs_source_wsl="/mnt/d/ros2cs",
+            r2fu_commit="a" * 40,
+            ros2cs_commit="b" * 40,
+            output_dir_wsl="/mnt/d/out",
+            logs_dir_wsl="/mnt/d/logs",
+            artifact_basename="Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64",
+            parallel_workers=4,
+            clean_workspace=True,
+            skip_tests=False,
+            keep_workspace=False,
+        )
+        self.assertIn("trap cleanup_workspace EXIT", script)
+        self.assertIn('cd "$R2FU_WORK/src/ros2cs"', script)
+        self.assertIn("colcon test --merge-install", script)
+        self.assertIn('export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"', script)
+        self.assertIn('CLOSURE_CHECK="$R2FU_WORK/docker/check_native_closure.sh"', script)
+        self.assertIn('"$HOME"/r2fu-*) rm -rf "$WORK_ROOT" ;;', script)
+        self.assertNotIn("libssl.so", script)
+
+    def test_cleanup_trap_runs_on_failure_and_honors_keep_workspace(self):
+        WORKSPACE_BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORKSPACE_BUILD_ROOT) as temp_dir:
+            home = pathlib.Path(temp_dir) / "home"
+            home.mkdir()
+            module = load_module()
+            script = module.build_wsl_script(
+                workspace_name="r2fu-trap-check",
+                r2fu_source_wsl="/unused",
+                ros2cs_source_wsl="/unused",
+                r2fu_commit="a" * 40,
+                ros2cs_commit="b" * 40,
+                output_dir_wsl="/unused",
+                logs_dir_wsl="/unused",
+                artifact_basename="artifact",
+                parallel_workers=1,
+                clean_workspace=True,
+                skip_tests=False,
+                keep_workspace=False,
+            )
+            start = script.index("cleanup_workspace() {")
+            fn_end = script.index('\nmkdir -p "$OUTPUT_DIR"')
+            cleanup_fn = script[start:fn_end]
+
+            work_root = home / "r2fu-trap-check"
+            work_root.mkdir()
+            (work_root / "stale.txt").write_text("stale", encoding="utf-8")
+            fail_run = subprocess.run(
+                [
+                    find_bash(), "-c",
+                    f'set -euo pipefail\nWORK_ROOT="$HOME/r2fu-trap-check"\n{cleanup_fn}\ntrap cleanup_workspace EXIT\nexit 17\n',
+                ],
+                env=dict(os.environ, HOME=posix(home), KEEP_WORKSPACE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(fail_run.returncode, 17, fail_run.stdout + fail_run.stderr)
+            self.assertFalse(work_root.exists())
+
+            work_root.mkdir()
+            keep_run = subprocess.run(
+                [
+                    find_bash(), "-c",
+                    f'set -euo pipefail\nWORK_ROOT="$HOME/r2fu-trap-check"\n{cleanup_fn}\ntrap cleanup_workspace EXIT\nexit 19\n',
+                ],
+                env=dict(os.environ, HOME=posix(home), KEEP_WORKSPACE="1"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(keep_run.returncode, 19, keep_run.stdout + keep_run.stderr)
+            self.assertTrue(work_root.exists())
+
+            unsafe_root = home / "not-r2fu-dir"
+            unsafe_root.mkdir()
+            unsafe_run = subprocess.run(
+                [
+                    find_bash(), "-c",
+                    f'set -euo pipefail\nWORK_ROOT="$HOME/not-r2fu-dir"\n{cleanup_fn}\ntrap cleanup_workspace EXIT\nexit 0\n',
+                ],
+                env=dict(os.environ, HOME=posix(home), KEEP_WORKSPACE="0"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(unsafe_run.returncode, 2, unsafe_run.stdout + unsafe_run.stderr)
+            self.assertTrue(unsafe_root.exists())
+
+    def test_failed_wsl_build_preserves_existing_outputs(self):
+        WORKSPACE_BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+        module = load_module()
+        with tempfile.TemporaryDirectory(dir=WORKSPACE_BUILD_ROOT) as temp_dir:
+            root = pathlib.Path(temp_dir)
+            r2fu = root / "r2fu"
+            ros2cs = root / "ros2cs"
+            out = root / "out"
+            logs = root / "logs"
+            tmp = root / "tmp"
+            for directory in (r2fu, ros2cs, out, logs, tmp):
+                directory.mkdir()
+            base = module.DEFAULT_ARTIFACT_BASENAME
+            previous = {
+                out / f"{base}.zip": b"old zip",
+                out / f"{base}.sha256.txt": b"old sha",
+                out / f"{base}.manifest.json": b"old manifest",
+            }
+            for path, content in previous.items():
+                path.write_bytes(content)
+
+            def fake_wsl_path(path: pathlib.Path, *, distro: str | None) -> str:
+                return posix(path)
+
+            with (
+                mock.patch.object(module, "git_info", return_value={"commit": "a" * 40, "shortCommit": "aaaaaaa", "branch": "main"}),
+                mock.patch.object(module, "wsl_path", side_effect=fake_wsl_path),
+                mock.patch.object(module, "run_streamed", side_effect=subprocess.CalledProcessError(1, ["wsl.exe"])),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    module.main([
+                        "--r2fu-root", str(r2fu),
+                        "--ros2cs-root", str(ros2cs),
+                        "--output-dir", str(out),
+                        "--logs-dir", str(logs),
+                        "--temp-dir", str(tmp),
+                    ])
+
+            self.assertEqual(set(out.iterdir()), set(previous))
+            for path, content in previous.items():
+                self.assertEqual(path.read_bytes(), content)
 
 
 if __name__ == "__main__":

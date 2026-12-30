@@ -45,6 +45,10 @@ DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_windows_x86_64"
 DEFAULT_ROS_DISTRO = "jazzy"
 DEFAULT_PLATFORM = "windows_x86_64"
 PACKAGE_KIND = "standalone_unity_asset_zip"
+# Test-fixture interfaces must never ship in standalone release artifacts.
+FORBIDDEN_ENTRY_TOKENS = (
+    "ros2cs_abi_test_interfaces",
+)
 # Taken from the ROS2 For Unity checkout root, as create_unity_package does for unitypackages.
 LEGAL_FILES = ("LICENSE.AL2", "NOTICE", "THIRD_PARTY_NOTICES.md")
 # A release zip carries one R2FU identity file and three deployed ros2cs copies.
@@ -365,9 +369,25 @@ def missing_required_files(asset_dir: pathlib.Path, ros_distro: str) -> list[str
     return missing
 
 
+def forbidden_entries(names: list[str]) -> list[str]:
+    """Return any archive or asset relative paths belonging to excluded test fixtures."""
+    return sorted(
+        name
+        for name in names
+        if any(token in name.lower() for token in FORBIDDEN_ENTRY_TOKENS)
+    )
+
+
 def validate_runtime_closure(asset_dir: pathlib.Path, ros_distro: str) -> None:
     missing = missing_required_files(asset_dir, ros_distro)
     files = iter_asset_files(asset_dir)
+    forbidden = forbidden_entries([path.relative_to(asset_dir).as_posix() for path in files])
+    if forbidden:
+        forbidden_list = "\n".join(f"  - {item}" for item in forbidden)
+        raise RuntimeError(
+            "Forbidden test-fixture files found under "
+            f"{asset_dir}:\n{forbidden_list}"
+        )
     resource_index_count = count_resource_index_files(files, asset_dir)
     metadata_count = count_metadata_files(files)
     if resource_index_count == 0 and metadata_count == 0:
@@ -572,6 +592,11 @@ def package_asset(
         write_zip(asset_dir, staged_zip, legal)
         with checked_zip(staged_zip) as (_, members):
             zip_entry_count = len(members)
+            forbidden = forbidden_entries(list(members))
+            if forbidden:
+                raise RuntimeError(
+                    f"Forbidden test-fixture files found in the Windows ZIP: {', '.join(forbidden)}"
+                )
             if check_required:
                 required_entries = [
                     name if name.startswith("StreamingAssets/") else f"{ASSET_ROOT}/{name}"

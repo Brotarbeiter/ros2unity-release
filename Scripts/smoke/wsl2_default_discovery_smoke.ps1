@@ -3,7 +3,10 @@ param(
     [string]$WorkspaceRoot = "",
     [string]$ProjectPath = "",
     [string]$WorkRoot = "",
+    [string]$WslDistro = "Ubuntu",
     [string]$DomainId = "134",
+    [string]$PublishTopic = "r2fu_local_default_r2fu_to_win",
+    [string]$SubscribeTopic = "r2fu_local_default_win_to_r2fu",
     [switch]$FailOnUnityCrash
 )
 
@@ -22,16 +25,67 @@ if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
     $WorkRoot = Join-Path $WorkspaceRoot ".build\wsl2-r2fu-default-discovery-smoke"
 }
 
-$PublishTopic = "r2fu_local_default_r2fu_to_win"
-$SubscribeTopic = "r2fu_local_default_win_to_r2fu"
 $PublishMarker = "r2fu_to_win_local_default"
 $SubscribeMarker = "win_to_r2fu_local_default"
+$WslRunToken = "r2fu_smoke_" + [guid]::NewGuid().ToString("N")
+
+function ConvertTo-BashSingleQuoted {
+    param([string]$Value)
+    return "'" + $Value.Replace("'", "'\''") + "'"
+}
 
 function Require-Path {
     param([string]$Path, [string]$Label)
     if (-not (Test-Path -LiteralPath $Path)) {
         throw "$Label not found: $Path"
     }
+}
+
+function Stop-WslTrackedProcess {
+    param([string]$PidFile)
+    if ([string]::IsNullOrWhiteSpace($PidFile) -or -not (Test-Path -LiteralPath $PidFile)) {
+        return
+    }
+    $pidText = Get-Content -Raw -LiteralPath $PidFile -ErrorAction SilentlyContinue
+    if ($null -eq $pidText) {
+        return
+    }
+    $pidValue = $pidText.Trim()
+    if ($pidValue -notmatch '^[0-9]+$') {
+        return
+    }
+    $stopScriptPath = "$PidFile.stop.sh"
+    $tokenLiteral = ConvertTo-BashSingleQuoted $WslRunToken
+    $stopScript = @"
+set +e
+pid='$pidValue'
+token=$tokenLiteral
+if [ -r "/proc/`$pid/environ" ] && tr '\0' '\n' < "/proc/`$pid/environ" | grep -Fxq "R2FU_SMOKE_RUN_ID=`$token"; then
+  pgid=`$(ps -o pgid= -p "`$pid" 2>/dev/null | tr -d ' ')
+  if [ "`$pgid" = "`$pid" ]; then
+    kill -KILL -- "-`$pid" 2>/dev/null || true
+  else
+    kill -KILL "`$pid" 2>/dev/null || true
+  fi
+fi
+"@
+    try {
+        $stopScriptWsl = Write-WslShellScript -Path $stopScriptPath -Content $stopScript
+        & wsl.exe -d $WslDistro -e bash $stopScriptWsl 2>$null | Out-Null
+    } catch {}
+    Remove-Item -LiteralPath $stopScriptPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+}
+
+function Write-WslShellScript {
+    param([string]$Path, [string]$Content)
+    $normalized = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
+    [System.IO.File]::WriteAllText($Path, $normalized, (New-Object System.Text.UTF8Encoding($false)))
+    $wslScriptPath = (& wsl.exe -d $WslDistro -e wslpath -a $Path).Trim()
+    if ([string]::IsNullOrWhiteSpace($wslScriptPath)) {
+        throw "Could not convert WSL script path: $Path"
+    }
+    return $wslScriptPath
 }
 
 function Wait-ProcessOrKill {
@@ -41,7 +95,7 @@ function Wait-ProcessOrKill {
         [string]$Label
     )
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
-        try { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $Process.Id /T /F 2>$null | Out-Null } catch {}
         throw "$Label timed out after $TimeoutSeconds seconds"
     }
     $Process.Refresh()
@@ -94,10 +148,17 @@ function Set-UnityDefaultDiscoveryEnv {
 }
 
 function New-WslDefaultDiscoveryCommand {
-    param([string]$Ros2Command)
+    param(
+        [string]$Ros2Command,
+        [string]$PidFileWsl
+    )
 
+    $pidFileLiteral = ConvertTo-BashSingleQuoted $PidFileWsl
+    $tokenLiteral = ConvertTo-BashSingleQuoted $WslRunToken
     return @"
 set -eo pipefail
+export R2FU_SMOKE_RUN_ID=$tokenLiteral
+echo `$`$ > $pidFileLiteral
 source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID='$DomainId'
 export RMW_IMPLEMENTATION='rmw_fastrtps_cpp'
@@ -106,7 +167,7 @@ unset ROS_DISCOVERY_SERVER
 unset FASTRTPS_DEFAULT_PROFILES_FILE
 unset FASTDDS_DEFAULT_PROFILES_FILE
 unset SKIP_DEFAULT_XML
-$Ros2Command
+exec $Ros2Command
 "@
 }
 
@@ -133,6 +194,8 @@ $wslPubErr = Join-Path $WorkRoot "wsl-pub-wsl-to-r2fu.err.log"
 $unityRuntime = $null
 $wslEcho = $null
 $wslPub = $null
+$wslEchoPidFile = Join-Path $WorkRoot "wsl-echo.pid"
+$wslPubPidFile = Join-Path $WorkRoot "wsl-pub.pid"
 
 try {
     Write-Host "R2FU WSL2 default discovery smoke"
@@ -141,9 +204,16 @@ try {
     Write-Host "ROS_DISCOVERY_SERVER=<unset>"
     Write-Host "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"
 
-    $wslEchoCommand = New-WslDefaultDiscoveryCommand -Ros2Command `
-        "timeout 120 ros2 topic echo --once /$PublishTopic std_msgs/msg/String"
-    $wslEchoArgs = @("-d", "Ubuntu", "--", "bash", "-lc", $wslEchoCommand)
+    $wslEchoScript = Join-Path $WorkRoot "wsl-echo.sh"
+    $wslEchoPidFileWsl = (& wsl.exe -d $WslDistro -e wslpath -a $wslEchoPidFile).Trim()
+    if ([string]::IsNullOrWhiteSpace($wslEchoPidFileWsl)) {
+        throw "Could not convert WSL echo PID file path: $wslEchoPidFile"
+    }
+    $wslEchoCommand = New-WslDefaultDiscoveryCommand `
+        -Ros2Command "timeout 120 ros2 topic echo --once /$PublishTopic std_msgs/msg/String" `
+        -PidFileWsl $wslEchoPidFileWsl
+    $wslEchoScriptWsl = Write-WslShellScript -Path $wslEchoScript -Content $wslEchoCommand
+    $wslEchoArgs = @("-d", $WslDistro, "-e", "setsid", "bash", $wslEchoScriptWsl)
     $wslEcho = Start-Process -FilePath "wsl.exe" `
         -ArgumentList $wslEchoArgs `
         -RedirectStandardOutput $wslEchoOut `
@@ -169,9 +239,16 @@ try {
         throw "Timed out waiting for R2FU_LOCAL_DEFAULT_SUBSCRIBER_READY"
     }
 
-    $wslPubCommand = New-WslDefaultDiscoveryCommand -Ros2Command `
-        "timeout 120 ros2 topic pub -w 0 --times 20 -r 5 /$SubscribeTopic std_msgs/msg/String `"{data: $SubscribeMarker}`""
-    $wslPubArgs = @("-d", "Ubuntu", "--", "bash", "-lc", $wslPubCommand)
+    $wslPubScript = Join-Path $WorkRoot "wsl-pub.sh"
+    $wslPubPidFileWsl = (& wsl.exe -d $WslDistro -e wslpath -a $wslPubPidFile).Trim()
+    if ([string]::IsNullOrWhiteSpace($wslPubPidFileWsl)) {
+        throw "Could not convert WSL publisher PID file path: $wslPubPidFile"
+    }
+    $wslPubCommand = New-WslDefaultDiscoveryCommand `
+        -Ros2Command "timeout 120 ros2 topic pub -w 0 --times 20 -r 5 /$SubscribeTopic std_msgs/msg/String `"{data: $SubscribeMarker}`"" `
+        -PidFileWsl $wslPubPidFileWsl
+    $wslPubScriptWsl = Write-WslShellScript -Path $wslPubScript -Content $wslPubCommand
+    $wslPubArgs = @("-d", $WslDistro, "-e", "setsid", "bash", $wslPubScriptWsl)
     $wslPub = Start-Process -FilePath "wsl.exe" `
         -ArgumentList $wslPubArgs `
         -RedirectStandardOutput $wslPubOut `
@@ -217,12 +294,15 @@ try {
 }
 finally {
     if ($unityRuntime -ne $null -and -not $unityRuntime.HasExited) {
-        try { Stop-Process -Id $unityRuntime.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityRuntime.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($wslEcho -ne $null -and -not $wslEcho.HasExited) {
-        try { Stop-Process -Id $wslEcho.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $wslEcho.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($wslPub -ne $null -and -not $wslPub.HasExited) {
-        try { Stop-Process -Id $wslPub.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $wslPub.Id /T /F 2>$null | Out-Null } catch {}
     }
+    # Terminate only the Linux process groups launched by this smoke run (verified by run token).
+    Stop-WslTrackedProcess -PidFile $wslEchoPidFile
+    Stop-WslTrackedProcess -PidFile $wslPubPidFile
 }
