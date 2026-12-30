@@ -221,7 +221,7 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
             log_path = pathlib.Path(directory) / "editor.log"
             with (
                 mock.patch.object(MODULE.subprocess, "Popen", return_value=fake_proc) as popen,
-                mock.patch.object(MODULE, "kill_process_tree") as kill_tree,
+                mock.patch.object(MODULE._smoke_process_runners, "kill_process_tree") as kill_tree,
             ):
                 with self.assertRaisesRegex(RuntimeError, "timed out after 5 seconds"):
                     MODULE.run_logged("unity build", ["unity"], pathlib.Path(directory), log_path, 5)

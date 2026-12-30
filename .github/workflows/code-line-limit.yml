@@ -1,0 +1,22 @@
+name: Code line limit
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  code-line-limit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check 500-line file limit
+        run: |
+          python3 -B -m unittest Scripts/tests/test_check_file_line_limit.py -v
+          python3 -B Scripts/check_file_line_limit.py --max-lines 500
