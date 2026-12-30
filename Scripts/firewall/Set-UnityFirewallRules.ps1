@@ -253,27 +253,19 @@ function Install-R2FURules {
         Action = "Allow"
         Program = $ResolvedUnityPath
         Enabled = "True"
+        Protocol = "Any"
         Profile = $profileValue
     }
-    # Update existing rules in place before removing duplicates so no gap with zero allow rules occurs.
+    # Create the complete replacement rule before removing older rules so no zero-rule window or stale filters remain.
     foreach ($direction in @("Inbound", "Outbound")) {
         $displayName = "$Prefix $direction Allow"
         $existing = @(NetSecurity\Get-NetFirewallRule -DisplayName ([WildcardPattern]::Escape($displayName)) -ErrorAction SilentlyContinue)
-        if ($existing.Count -eq 0) {
-            if ($PSCmdlet.ShouldProcess($displayName, "Create firewall rule")) {
-                NetSecurity\New-NetFirewallRule -DisplayName $displayName -Direction $direction @settings | Out-Null
-            }
-            continue
+        if ($PSCmdlet.ShouldProcess($displayName, "Create firewall rule")) {
+            NetSecurity\New-NetFirewallRule -DisplayName $displayName -Direction $direction @settings | Out-Null
         }
-
-        $primary = $existing[0]
-        if ($PSCmdlet.ShouldProcess($displayName, "Update firewall rule in place")) {
-            NetSecurity\Set-NetFirewallRule -InputObject $primary -Direction $direction -Action "Allow" -Enabled "True" -Profile $profileValue | Out-Null
-            NetSecurity\Set-NetFirewallApplicationFilter -AssociatedNetFirewallRule $primary -Program $ResolvedUnityPath | Out-Null
-        }
-        foreach ($extra in $existing | Select-Object -Skip 1) {
-            if ($PSCmdlet.ShouldProcess($extra.DisplayName, "Remove duplicate firewall rule")) {
-                NetSecurity\Remove-NetFirewallRule -InputObject $extra | Out-Null
+        foreach ($old in $existing) {
+            if ($PSCmdlet.ShouldProcess($old.DisplayName, "Remove replaced firewall rule")) {
+                NetSecurity\Remove-NetFirewallRule -InputObject $old | Out-Null
             }
         }
     }

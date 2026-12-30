@@ -78,38 +78,43 @@ if ($broad.Count -ne 2) { throw "Expected both rules with opt-in flag, got: $($b
                 result = self.run_ps(engine, body)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_install_updates_existing_allow_rule_in_place_before_removing_duplicates(self):
+    def test_install_creates_complete_replacement_rule_before_removing_old_rules(self):
         body = r"""
 $script:Events = New-Object System.Collections.Generic.List[string]
 $script:Existing = @(
     [pscustomobject]@{ Name = 'in-1'; DisplayName = 'P Inbound Allow' },
     [pscustomobject]@{ Name = 'in-2'; DisplayName = 'P Inbound Allow' }
 )
+$script:FailCreate = $false
 function NetSecurity\Get-NetFirewallRule {
     param([string]$DisplayName, [string]$ErrorAction)
     if ($DisplayName -eq 'P Inbound Allow') { return $script:Existing }
     return @()
 }
-function NetSecurity\Set-NetFirewallRule {
-    param($InputObject, $Direction, $Action, $Enabled, $Profile)
-    $script:Events.Add("set:$($InputObject.Name):$Direction")
-}
-function NetSecurity\Set-NetFirewallApplicationFilter {
-    param($AssociatedNetFirewallRule, $Program)
-    $script:Events.Add("filter:$($AssociatedNetFirewallRule.Name)")
+function NetSecurity\New-NetFirewallRule {
+    param($DisplayName, $Direction, $Action, $Program, $Enabled, $Protocol, $Profile)
+    if ($script:FailCreate) { throw 'simulated New-NetFirewallRule failure' }
+    $script:Events.Add("new:$Direction`:$Protocol`:$Action")
 }
 function NetSecurity\Remove-NetFirewallRule {
     param($InputObject)
     $script:Events.Add("remove:$($InputObject.Name)")
 }
-function NetSecurity\New-NetFirewallRule {
-    param($DisplayName, $Direction, $Action, $Program, $Enabled, $Profile)
-    $script:Events.Add("new:$Direction")
-}
 Install-R2FURules -ResolvedUnityPath 'C:\Unity\Unity.exe' -Prefix 'P' -Profiles @('Any')
 $actual = $script:Events -join ','
-$expected = 'set:in-1:Inbound,filter:in-1,remove:in-2,new:Outbound'
+$expected = 'new:Inbound:Any:Allow,remove:in-1,remove:in-2,new:Outbound:Any:Allow'
 if ($actual -ne $expected) { throw "Unexpected event order: $actual (expected $expected)" }
+
+$script:Events.Clear()
+$script:FailCreate = $true
+$failed = $false
+try {
+    Install-R2FURules -ResolvedUnityPath 'C:\Unity\Unity.exe' -Prefix 'P' -Profiles @('Any')
+} catch {
+    $failed = $true
+}
+if (-not $failed) { throw 'Expected New-NetFirewallRule failure to abort Install-R2FURules' }
+if ($script:Events.Count -ne 0) { throw "Old rules must not be removed on create failure, got: $($script:Events -join ',')" }
 """
         for engine in powershell_engines():
             with self.subTest(engine=engine):
