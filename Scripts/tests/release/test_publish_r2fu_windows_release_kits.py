@@ -178,6 +178,43 @@ class PublishR2FUWindowsReleaseKitTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing 'dotnetSdk'"):
                 module.validate_release_artifacts(artifact_root, self.release_tag)
 
+    def test_rejects_kit_toolchain_mismatch_with_runtime(self):
+        module = load_module()
+        cases = (
+            ("dotnetSdk", {"dotnetSdk": "9.0.100"}, r"toolchain does not match runtime manifest toolchain \(dotnetSdk\)"),
+            ("ros2Root", {"ros2Root": "D:\\ros2_jazzy\\ros2-windows"}, r"toolchain does not match runtime manifest toolchain \(ros2Root\)"),
+            ("cl", {"cl": "other.exe"}, r"toolchain does not match runtime manifest toolchain \(cl\)"),
+        )
+        for label, overrides, pattern in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                artifact_root = pathlib.Path(directory)
+                self.write_all(module, artifact_root)
+                runtime_zip = artifact_root / "jazzy" / "windows_x86_64" / "Ros2ForUnity_jazzy_standalone_windows_x86_64.zip"
+                toolchain = {"cl": "cl.exe", "dotnetSdk": "11.0.100", "ros2Root": "C:\\ros2_jazzy\\ros2-windows"}
+                toolchain.update(overrides)
+                write_typesupport_kit(
+                    artifact_root,
+                    ros_distro="jazzy",
+                    release_tag=self.release_tag,
+                    ros2cs_sha=self.ros2cs_sha,
+                    ros2_for_unity_sha=self.ros2_for_unity_sha,
+                    runtime_zip_name=runtime_zip.name,
+                    runtime_sha256=hashlib.sha256(runtime_zip.read_bytes()).hexdigest(),
+                    toolchain=toolchain,
+                )
+                with self.assertRaisesRegex(RuntimeError, pattern):
+                    module.validate_release_artifacts(artifact_root, self.release_tag)
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = pathlib.Path(directory)
+            self.write_all(module, artifact_root)
+            manifest_path = artifact_root / "jazzy" / "windows_x86_64" / "Ros2ForUnity_jazzy_standalone_windows_x86_64.manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            del manifest["toolchain"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "missing toolchain"):
+                module.validate_release_artifacts(artifact_root, self.release_tag)
+
     def test_accepts_kit_manifest_larger_than_sidecar_limit(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:

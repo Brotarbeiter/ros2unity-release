@@ -186,10 +186,27 @@ class TypesupportKitTest(unittest.TestCase):
                 self.assert_rejected(f"Absolute path in {name}")
                 self.write(path, original)
 
+    def test_rejects_unc_build_paths(self):
+        target = "share/std_msgs/cmake/std_msgsConfig.cmake"
+        original = (self.install / target).read_bytes()
+        for label, content in (
+            ("forward-slash", b'set(x "//buildserver/share/messages/std_msgs.lib")'),
+            ("backslash", rb'set(x "\\buildserver\share\messages\std_msgs.lib")'),
+            ("escaped-backslash", rb'set(x "\\\\buildserver\\share\\messages\\std_msgs.lib")'),
+            ("extended-unc", rb'set(x "\\?\UNC\buildserver\share\messages\std_msgs.lib")'),
+        ):
+            with self.subTest(label):
+                self.write(self.install / target, content)
+                self.assert_rejected(f"Absolute path in {target}")
+                self.write(self.install / target, original)
+
     def test_accepts_paths_fixed_by_the_runtime_zip_and_escaped_text(self):
         for path in (self.install / MESSAGE_DLL, self.asset / "Plugins" / "Windows" / "x86_64" / MESSAGE_DLL[4:]):
             self.write(path, "R:\\build\\std_msgs\\x.cpp")
-        self.write(self.install / "include" / "std_msgs" / "x.hpp", 'out << "k:\\n"; // https://example.com/a')
+        self.write(
+            self.install / "include" / "std_msgs" / "x.hpp",
+            'out << "k:\\n"; // https://example.com/a // comment ///doc/path \\\\.ep\\\\..*$ "\\\\xe3\\\\x83\\\\x8f"',
+        )
         self.package()
 
     def test_humble_python_exports_may_name_the_ros2_root(self):

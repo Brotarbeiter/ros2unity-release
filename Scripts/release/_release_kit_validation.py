@@ -108,6 +108,7 @@ def _validate_manifest_identity(
     runtime_zip_name: str,
     runtime_sha256: str,
     runtime_common_sha256: str,
+    runtime_toolchain: dict[str, object] | None,
     ros2cs_sha: str,
     ros2_for_unity_sha: str,
 ) -> str:
@@ -161,7 +162,18 @@ def _validate_manifest_identity(
 
     toolchain = require_mapping(outer, "toolchain", label)
     require_text(toolchain, "dotnetSdk", label)
-    return require_text(toolchain, "ros2Root", label)
+    ros2_root = require_text(toolchain, "ros2Root", label)
+    if not isinstance(runtime_toolchain, dict):
+        raise RuntimeError(f"Runtime manifest for '{runtime_zip_name}' is missing toolchain.")
+    if toolchain != runtime_toolchain:
+        diff_keys = sorted(
+            key for key in set(toolchain) | set(runtime_toolchain)
+            if toolchain.get(key) != runtime_toolchain.get(key)
+        )
+        raise RuntimeError(
+            f"Kit manifest '{label}' toolchain does not match runtime manifest toolchain ({', '.join(diff_keys)})."
+        )
+    return ros2_root
 
 
 def validate_kit_artifact(
@@ -203,6 +215,7 @@ def validate_kit_artifact(
         runtime_zip_name=runtime_artifact.zip_path.name,
         runtime_sha256=runtime_artifact.sha256,
         runtime_common_sha256=runtime_artifact.ros2cs_common_sha256,
+        runtime_toolchain=runtime_artifact.toolchain,
         ros2cs_sha=runtime_artifact.ros2cs_sha,
         ros2_for_unity_sha=runtime_artifact.ros2_for_unity_sha,
     )

@@ -88,9 +88,14 @@ REQUIRED_FILES = (
     *(f"lib/dotnet/{name}_assembly.dll" for name in ("builtin_interfaces", "std_msgs", "geometry_msgs", "sensor_msgs")),
 )
 
-# A drive path with a real component; "k:\n" inside a generated C++ string is not one.
+# A drive path with a real component ("k:\n" inside a generated C++ string is not one),
+# or a Windows UNC path (//server/share, \\server\share, or escaped \\\\server\\share),
+# skipping URL schemes ("://"), doc comments ("///"), regex tokens ("\\.ep\\"), and UTF-8 hex escapes.
 ABSOLUTE_PATH = re.compile(
     rb"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|[\\/])(?:[\w.$%~-]{2,}|[\w.$%~-](?:\\\\|[\\/]))[^\"';<>|\r\n\0]*"
+    rb"|(?<![A-Za-z0-9_:/\\])//(?:\?/UNC/)?[A-Za-z0-9][\w.-]*/[\w.$%~-]+[^\"';<>|\r\n\0]*"
+    rb"|(?<![A-Za-z0-9_:/\\])(?:\\\\\\\\|\\\\)(?!x[0-9A-Fa-f]{2}(?:\\\\|\\)x[0-9A-Fa-f]{2})"
+    rb"(?:\?(?:\\\\|\\)UNC(?:\\\\|\\))?[A-Za-z0-9][\w.-]*(?:\\\\|\\)[\w.$%~-]+[^\"';<>|\r\n\0]*"
 )
 HUMBLE_PYTHON_EXPORT = re.compile(r"share/(\w+)/cmake/export_\1__rosidl_generator_pyExport\.cmake")
 

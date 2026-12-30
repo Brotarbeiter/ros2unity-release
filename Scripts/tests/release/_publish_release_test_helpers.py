@@ -126,6 +126,7 @@ def write_release_artifact(
     ros2_for_unity_sha: str,
     platform: str = "windows_x86_64",
     include_kit: bool | None = None,
+    toolchain: dict[str, object] | None = None,
 ) -> None:
     native_dir = "Linux" if platform == "ubuntu_wsl2_x86_64" else "Windows"
     artifact_name = f"Ros2ForUnity_{ros_distro}_standalone_{platform}.zip"
@@ -155,6 +156,11 @@ def write_release_artifact(
         f"{digest}  {artifact_name}\n",
         encoding="utf-8",
     )
+    resolved_toolchain = (
+        toolchain
+        if toolchain is not None
+        else {"cl": "cl.exe", "dotnetSdk": "11.0.100", "ros2Root": f"C:\\ros2_{ros_distro}\\ros2-windows"}
+    )
     manifest = {
         "artifactName": artifact_name,
         "rosDistro": ros_distro,
@@ -163,6 +169,7 @@ def write_release_artifact(
         "runtimeBinaryHashes": {
             "Plugins/ros2cs_common.dll": hashlib.sha256(common_bytes).hexdigest(),
         },
+        "toolchain": resolved_toolchain,
         "release": {
             "releaseTag": release_tag,
             "ros2csSha": ros2cs_sha,
@@ -196,6 +203,7 @@ def write_release_artifact(
             runtime_sha256=digest,
             platform=platform,
             common_bytes=common_bytes,
+            toolchain=resolved_toolchain,
         )
 
 

@@ -110,6 +110,11 @@ def validate_release_artifact(
     if platform == WSL2_PLATFORM and require_text(manifest, "platform", str(manifest_path)) != platform:
         raise RuntimeError(f"Manifest '{manifest_path}' does not identify platform '{platform}'.")
     runtime_binary_hashes = require_runtime_binary_hashes(manifest, str(manifest_path))
+    toolchain = (
+        require_mapping(manifest, "toolchain", str(manifest_path))
+        if platform == DEFAULT_PLATFORM
+        else manifest.get("toolchain") if isinstance(manifest.get("toolchain"), dict) else None
+    )
 
     release_value = manifest.get("release")
     if not isinstance(release_value, dict):
@@ -158,6 +163,7 @@ def validate_release_artifact(
         ros2_for_unity_sha,
         sha256=digest,
         ros2cs_common_sha256=runtime_binary_hashes["Plugins/ros2cs_common.dll"],
+        toolchain=toolchain,
     )
 
 

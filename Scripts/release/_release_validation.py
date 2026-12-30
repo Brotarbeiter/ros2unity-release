@@ -61,6 +61,7 @@ class ReleaseArtifact:
     ros2_for_unity_sha: str
     sha256: str = ""
     ros2cs_common_sha256: str = ""
+    toolchain: dict[str, object] | None = None
     kit: object | None = None
 
 
