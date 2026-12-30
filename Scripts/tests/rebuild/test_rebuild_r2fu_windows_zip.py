@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 Jianbin Liu-CFLab.
+# Modifications Copyright (c) 2026 Jianbin Liu.
 #
 # Modifications by Jianbin Liu:
 # - Keeps release-script test fixtures below the workspace-owned .build directory.
@@ -289,6 +289,28 @@ class RebuildR2FUWindowsArtifactZipTest(unittest.TestCase):
                         ros2_for_unity_root=ros2_for_unity_root,
                         release_tag="v0.8.0",
                     )
+
+
+    def test_validation_failure_blocks_packaging(self):
+        module = load_module()
+        with workspace_tempdir() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            r2fu_root = root / "r2fu"
+            ros2cs_root = root / "ros2cs"
+            r2fu_root.mkdir()
+            ros2cs_root.mkdir()
+            with (
+                mock.patch.object(module.subprocess, "run", side_effect=module.subprocess.CalledProcessError(1, ["powershell"])),
+                mock.patch.object(module.packager, "package_asset") as package_asset,
+            ):
+                with self.assertRaises(module.subprocess.CalledProcessError):
+                    module.main([
+                        "--r2fu-root", str(r2fu_root),
+                        "--ros2cs-root", str(ros2cs_root),
+                        "--run-root", str(root / "run"),
+                        "--output-dir", str(root / "out"),
+                    ])
+            package_asset.assert_not_called()
 
 
 if __name__ == "__main__":

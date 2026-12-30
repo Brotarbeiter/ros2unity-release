@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 Jianbin Liu-CFLab.
+# Modifications Copyright (c) 2026 Jianbin Liu.
 #
 # Modifications by Jianbin Liu:
 # - Replaced generated-object path-budget regression coverage with subst-drive long-path support coverage.
@@ -378,12 +378,15 @@ class RebuildR2FUWindowsReleaseMatrixTest(unittest.TestCase):
         workspace_root = SCRIPT_PATH.resolve().parents[2]
         ros2cs_repo = workspace_root / "third-party" / "ros2cs"
         r2fu_repo = workspace_root / "third-party" / "ros2-for-unity"
+        ample_disk = types.SimpleNamespace(total=500 * module.BYTES_PER_GIB, used=100 * module.BYTES_PER_GIB, free=400 * module.BYTES_PER_GIB)
 
         with tempfile.TemporaryDirectory(dir=workspace_root / ".build") as temp_dir:
             run_root = pathlib.Path(temp_dir) / "matrix"
-            with mock.patch.object(module, "validate_release_sources") as validate_sources, mock.patch.object(
-                module, "execute_matrix", return_value=[]
-            ) as execute:
+            with (
+                mock.patch.object(module.shutil, "disk_usage", return_value=ample_disk),
+                mock.patch.object(module, "validate_release_sources") as validate_sources,
+                mock.patch.object(module, "execute_matrix", return_value=[]) as execute,
+            ):
                 exit_code = module.main([
                     "--release-tag", "v0.8.1",
                     "--parallel-workers", "8",
@@ -395,6 +398,46 @@ class RebuildR2FUWindowsReleaseMatrixTest(unittest.TestCase):
             self.assertEqual(validate_sources.call_args.kwargs["r2fu_repo"], r2fu_repo)
             self.assertEqual(validate_sources.call_args.kwargs["release_tag"], "v0.8.1")
             self.assertEqual(execute.call_args.kwargs["run_root"], run_root)
+
+    def test_execute_matrix_fails_on_child_error_skips_validation_and_cleans_up(self):
+        module = load_module()
+        workspace_root = SCRIPT_PATH.resolve().parents[2]
+        ros2cs_repo = workspace_root / "third-party" / "ros2cs"
+        r2fu_repo = workspace_root / "third-party" / "ros2-for-unity"
+
+        with tempfile.TemporaryDirectory(dir=workspace_root / ".build") as temp_dir:
+            run_root = pathlib.Path(temp_dir) / "matrix"
+            paths = [module.plan_distro_paths(run_root, distro) for distro in module.REQUIRED_ROS_DISTROS]
+            results = [
+                module.ChildResult(
+                    paths_item,
+                    ("python", "child", paths_item.ros_distro),
+                    paths_item.validation_root / "matrix-child.log",
+                    1 if paths_item.ros_distro == "jazzy" else 0,
+                )
+                for paths_item in paths
+            ]
+
+            with (
+                mock.patch.object(module, "prepare_child_worktree"),
+                mock.patch.object(module, "run_children", return_value=results),
+                mock.patch.object(module, "cleanup_child_worktree") as cleanup,
+                mock.patch.object(module, "validate_release_artifacts") as validate_artifacts,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "jazzy: exit 1"):
+                    module.execute_matrix(
+                        workspace_root=workspace_root,
+                        ros2cs_repo=ros2cs_repo,
+                        r2fu_repo=r2fu_repo,
+                        run_root=run_root,
+                        release_tag="v0.8.1",
+                        parallel_workers=8,
+                        max_concurrency=3,
+                        keep_worktrees=False,
+                    )
+
+            validate_artifacts.assert_not_called()
+            self.assertEqual(cleanup.call_count, 3)
 
 
 if __name__ == "__main__":

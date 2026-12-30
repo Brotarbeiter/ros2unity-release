@@ -252,6 +252,28 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
                 MODULE.main(["--asset-dir", str(asset), "--ros-distro", "jazzy",
                              "--expected-zip", str(root / "x.zip"), "--report", str(root / "r.json")])
 
+    def test_rejects_unexpected_extra_dll_against_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            asset = self.make_asset(root, ["rcl.dll", "unexpected_extra.dll"])
+            expected = root / "expected.zip"
+            self.write_zip(expected, ["Plugins/Windows/x86_64/rcl.dll"])
+            report = root / "inventory.json"
+
+            result = MODULE.main([
+                "--asset-dir", str(asset),
+                "--expected-zip", str(expected),
+                "--expected-sha256", hashlib.sha256(expected.read_bytes()).hexdigest(),
+                "--ros-distro", "jazzy",
+                "--report", str(report),
+            ])
+
+            self.assertEqual(result, 1)
+            self.assertEqual(
+                json.loads(report.read_text(encoding="utf-8"))["unexpected"],
+                ["Plugins/Windows/x86_64/unexpected_extra.dll"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

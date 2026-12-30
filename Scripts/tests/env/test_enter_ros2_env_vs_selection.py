@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Jianbin Liu-CFLab.
+# Copyright (c) 2026 Jianbin Liu.
 #
 # Modifications by Jianbin Liu:
 # - Added coverage for the explicit Visual Studio version selection of the ROS 2 environment launchers.
@@ -103,6 +103,35 @@ class PathFilterTest(unittest.TestCase):
                 with mock.patch.object(module.os, "pathsep", ";"):
                     merged = module.merge_clean_path([pinned], inherited).split(";")
                 self.assertEqual(merged, [pinned, r"C:\Program Files\Git\cmd", r"C:\Windows\System32"])
+
+    def test_segment_matching_keeps_unrelated_names_and_drops_conda_dirs(self):
+        pinned = r"C:\ros2\bin"
+        inherited = (
+            r"D:\work\secondary\bin;D:\docs\conda-notes\tools;"
+            r"C:\Users\dev\anaconda3\Scripts;C:\Users\dev\Python311"
+        )
+        for name in LAUNCHERS:
+            with self.subTest(name):
+                module = load_launcher(name)
+                with mock.patch.object(module.os, "pathsep", ";"):
+                    merged = module.merge_clean_path([pinned], inherited).split(";")
+                self.assertEqual(merged, [pinned, r"D:\work\secondary\bin", r"D:\docs\conda-notes\tools"])
+
+    def test_rmw_implementation_override_is_preserved_for_all_distros(self):
+        for name in LAUNCHERS:
+            with self.subTest(name):
+                module = load_launcher(name)
+                overrides = module.collect_ros_discovery_overrides({"RMW_IMPLEMENTATION": "rmw_zenoh_cpp"})
+                self.assertEqual(overrides, {"RMW_IMPLEMENTATION": "rmw_zenoh_cpp"})
+                env = {"PATH": r"C:\Windows\System32"}
+                root = pathlib.Path(r"C:\ros2")
+                module.pin_ros_environment(env, root, root / ".pixi", root / "python.exe", root / "tmp", overrides)
+                self.assertEqual(env["RMW_IMPLEMENTATION"], "rmw_zenoh_cpp")
+
+    def test_call_batch_rejects_cmd_metacharacters_in_path(self):
+        module = load_launcher(LAUNCHERS[0])
+        with self.assertRaisesRegex(RuntimeError, "Unsafe cmd.exe metacharacter"):
+            module.call_batch_and_capture_env(pathlib.Path(r"C:\bad&dir\setup.bat"), [], {}, "test setup")
 
 
 if __name__ == "__main__":
