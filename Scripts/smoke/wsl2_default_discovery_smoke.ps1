@@ -3,7 +3,10 @@ param(
     [string]$WorkspaceRoot = "",
     [string]$ProjectPath = "",
     [string]$WorkRoot = "",
+    [string]$WslDistro = "Ubuntu",
     [string]$DomainId = "134",
+    [string]$PublishTopic = "r2fu_local_default_r2fu_to_win",
+    [string]$SubscribeTopic = "r2fu_local_default_win_to_r2fu",
     [switch]$FailOnUnityCrash
 )
 
@@ -22,8 +25,6 @@ if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
     $WorkRoot = Join-Path $WorkspaceRoot ".build\wsl2-r2fu-default-discovery-smoke"
 }
 
-$PublishTopic = "r2fu_local_default_r2fu_to_win"
-$SubscribeTopic = "r2fu_local_default_win_to_r2fu"
 $PublishMarker = "r2fu_to_win_local_default"
 $SubscribeMarker = "win_to_r2fu_local_default"
 
@@ -34,6 +35,24 @@ function Require-Path {
     }
 }
 
+function Stop-WslProcessByPattern {
+    param([string]$Pattern)
+    try {
+        & wsl.exe -d $WslDistro -e pkill -KILL -f -- $Pattern 2>$null | Out-Null
+    } catch {}
+}
+
+function Write-WslShellScript {
+    param([string]$Path, [string]$Content)
+    $normalized = $Content.Replace("`r`n", "`n").Replace("`r", "`n")
+    [System.IO.File]::WriteAllText($Path, $normalized, (New-Object System.Text.UTF8Encoding($false)))
+    $wslScriptPath = (& wsl.exe -d $WslDistro -e wslpath -a $Path).Trim()
+    if ([string]::IsNullOrWhiteSpace($wslScriptPath)) {
+        throw "Could not convert WSL script path: $Path"
+    }
+    return $wslScriptPath
+}
+
 function Wait-ProcessOrKill {
     param(
         [System.Diagnostics.Process]$Process,
@@ -41,7 +60,7 @@ function Wait-ProcessOrKill {
         [string]$Label
     )
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
-        try { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $Process.Id /T /F 2>$null | Out-Null } catch {}
         throw "$Label timed out after $TimeoutSeconds seconds"
     }
     $Process.Refresh()
@@ -141,9 +160,11 @@ try {
     Write-Host "ROS_DISCOVERY_SERVER=<unset>"
     Write-Host "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"
 
+    $wslEchoScript = Join-Path $WorkRoot "wsl-echo.sh"
     $wslEchoCommand = New-WslDefaultDiscoveryCommand -Ros2Command `
         "timeout 120 ros2 topic echo --once /$PublishTopic std_msgs/msg/String"
-    $wslEchoArgs = @("-d", "Ubuntu", "--", "bash", "-lc", $wslEchoCommand)
+    $wslEchoScriptWsl = Write-WslShellScript -Path $wslEchoScript -Content $wslEchoCommand
+    $wslEchoArgs = @("-d", $WslDistro, "-e", "bash", $wslEchoScriptWsl)
     $wslEcho = Start-Process -FilePath "wsl.exe" `
         -ArgumentList $wslEchoArgs `
         -RedirectStandardOutput $wslEchoOut `
@@ -169,9 +190,11 @@ try {
         throw "Timed out waiting for R2FU_LOCAL_DEFAULT_SUBSCRIBER_READY"
     }
 
+    $wslPubScript = Join-Path $WorkRoot "wsl-pub.sh"
     $wslPubCommand = New-WslDefaultDiscoveryCommand -Ros2Command `
         "timeout 120 ros2 topic pub -w 0 --times 20 -r 5 /$SubscribeTopic std_msgs/msg/String `"{data: $SubscribeMarker}`""
-    $wslPubArgs = @("-d", "Ubuntu", "--", "bash", "-lc", $wslPubCommand)
+    $wslPubScriptWsl = Write-WslShellScript -Path $wslPubScript -Content $wslPubCommand
+    $wslPubArgs = @("-d", $WslDistro, "-e", "bash", $wslPubScriptWsl)
     $wslPub = Start-Process -FilePath "wsl.exe" `
         -ArgumentList $wslPubArgs `
         -RedirectStandardOutput $wslPubOut `
@@ -217,12 +240,15 @@ try {
 }
 finally {
     if ($unityRuntime -ne $null -and -not $unityRuntime.HasExited) {
-        try { Stop-Process -Id $unityRuntime.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityRuntime.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($wslEcho -ne $null -and -not $wslEcho.HasExited) {
-        try { Stop-Process -Id $wslEcho.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $wslEcho.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($wslPub -ne $null -and -not $wslPub.HasExited) {
-        try { Stop-Process -Id $wslPub.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $wslPub.Id /T /F 2>$null | Out-Null } catch {}
     }
+    # Ensure Linux-side ROS processes started inside the WSL2 VM are terminated too.
+    Stop-WslProcessByPattern -Pattern ("ros2 topic echo.*/" + [regex]::Escape($PublishTopic))
+    Stop-WslProcessByPattern -Pattern ("ros2 topic pub.*/" + [regex]::Escape($SubscribeTopic))
 }

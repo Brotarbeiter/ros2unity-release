@@ -179,6 +179,81 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertEqual(dependencies["com.unity.sdk.linux-x86_64"], "1.1.1")
         self.assertEqual(dependencies["com.unity.modules.jsonserialize"], "1.0.0")
 
+    def test_ensure_under_accepts_descendant_and_rejects_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            child = root / "nested" / "run"
+            self.assertEqual(MODULE.ensure_under(root, root, "scratch"), root.resolve())
+            self.assertEqual(MODULE.ensure_under(child, root, "scratch"), child.resolve())
+            with self.assertRaisesRegex(ValueError, "must stay under"):
+                MODULE.ensure_under(root.parent / "outside", root, "scratch")
+
+    def test_env_with_rmw_sets_zenoh_retry_default_without_overriding(self) -> None:
+        base = {"PATH": "C:/bin"}
+        self.assertIs(MODULE.env_with_rmw(base, None), base)
+        zenoh = MODULE.env_with_rmw(base, "rmw_zenoh_cpp")
+        self.assertEqual(zenoh["RMW_IMPLEMENTATION"], "rmw_zenoh_cpp")
+        self.assertEqual(zenoh["ZENOH_ROUTER_CHECK_ATTEMPTS"], "10")
+        overridden = MODULE.env_with_rmw({"ZENOH_ROUTER_CHECK_ATTEMPTS": "3"}, "rmw_zenoh_cpp")
+        self.assertEqual(overridden["ZENOH_ROUTER_CHECK_ATTEMPTS"], "3")
+
+    def test_assert_no_native_load_errors_rejects_missing_library_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            clean_log = pathlib.Path(directory) / "clean.log"
+            clean_log.write_text("R2FU_UNITY_PLAYER_RUN_PASS\n", encoding="utf-8")
+            MODULE.assert_no_native_load_errors(clean_log)
+
+            for marker in ("DllNotFoundException", "UnsatisfiedLinkError"):
+                bad_log = pathlib.Path(directory) / f"{marker}.log"
+                bad_log.write_text(f"System.{marker}: rcl\n", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, marker):
+                    MODULE.assert_no_native_load_errors(bad_log)
+
+            with self.assertRaisesRegex(RuntimeError, "not found"):
+                MODULE.assert_no_native_load_errors(pathlib.Path(directory) / "missing.log")
+
+    def test_run_logged_kills_process_tree_on_timeout_using_file_stdout(self) -> None:
+        fake_proc = mock.Mock()
+        fake_proc.pid = 4321
+        fake_proc.returncode = -1
+        fake_proc.wait.side_effect = [MODULE.subprocess.TimeoutExpired(["unity"], 5), -1]
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = pathlib.Path(directory) / "editor.log"
+            with (
+                mock.patch.object(MODULE.subprocess, "Popen", return_value=fake_proc) as popen,
+                mock.patch.object(MODULE, "kill_process_tree") as kill_tree,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "timed out after 5 seconds"):
+                    MODULE.run_logged("unity build", ["unity"], pathlib.Path(directory), log_path, 5)
+            self.assertNotEqual(popen.call_args.kwargs["stdout"], MODULE.subprocess.PIPE)
+            kill_tree.assert_called_once_with(4321)
+            self.assertIn("timedOutAfterSeconds: 5", log_path.read_text(encoding="utf-8"))
+
+    def test_launch_zenoh_router_closes_parent_log_handle(self) -> None:
+        captured = {}
+
+        def fake_popen(*_args, **kwargs):
+            captured["stdout"] = kwargs["stdout"]
+            return mock.sentinel.router
+
+        with tempfile.TemporaryDirectory() as directory:
+            log_path = pathlib.Path(directory) / "router.log"
+            with mock.patch.object(MODULE.subprocess, "Popen", side_effect=fake_popen):
+                result = MODULE.launch_zenoh_router(pathlib.Path("enter.py"), pathlib.Path("rmw_zenohd.exe"), log_path)
+            self.assertIs(result, mock.sentinel.router)
+            self.assertTrue(captured["stdout"].closed)
+
+    def test_stop_linux_process_uses_wsl_exec_pkill(self) -> None:
+        with mock.patch.object(MODULE.subprocess, "run") as run_mock:
+            MODULE.stop_linux_process("Ubuntu", r"/20261230\-120000/Player/R2FUPlayerSmoke\.x86_64")
+        self.assertEqual(
+            run_mock.call_args.args[0],
+            [
+                "wsl.exe", "-d", "Ubuntu", "-e", "pkill", "-KILL", "-f", "--",
+                r"/20261230\-120000/Player/R2FUPlayerSmoke\.x86_64",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

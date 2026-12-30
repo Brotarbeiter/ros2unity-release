@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -97,6 +98,12 @@ def backup_existing_outputs(paths: list[pathlib.Path], output_dir: pathlib.Path)
     for path in existing:
         shutil.move(str(path), str(backup_dir / path.name))
     return backup_dir
+
+
+def move_existing_outputs(existing: list[pathlib.Path], backup_dir: pathlib.Path) -> None:
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    for path in existing:
+        shutil.move(str(path), str(backup_dir / path.name))
 
 
 def wsl_args(distro: str | None) -> list[str]:
@@ -236,6 +243,23 @@ if ! command -v zip >/dev/null 2>&1; then
   echo "zip not found; python3 -m zipfile fallback will be used"
 fi
 
+cleanup_workspace() {{
+  local status=$?
+  if [ "$KEEP_WORKSPACE" != "1" ]; then
+    echo "==> cleanup wsl workspace: $WORK_ROOT"
+    case "$WORK_ROOT" in
+      "$HOME"/r2fu-*) rm -rf "$WORK_ROOT" ;;
+      *)
+        echo "Refusing unsafe cleanup target: $WORK_ROOT" >&2
+        if [ "$status" -eq 0 ]; then
+          exit 2
+        fi
+        ;;
+    esac
+  fi
+  return "$status"
+}}
+
 mkdir -p "$OUTPUT_DIR" "$LOGS_DIR"
 if [ "$CLEAN_WORKSPACE" = "1" ]; then
   echo "==> clean wsl workspace: $WORK_ROOT"
@@ -244,6 +268,7 @@ if [ "$CLEAN_WORKSPACE" = "1" ]; then
     *) echo "Refusing unsafe clean target: $WORK_ROOT" >&2; exit 2 ;;
   esac
 fi
+trap cleanup_workspace EXIT
 mkdir -p "$WORK_ROOT"
 
 echo "==> clone ros2-for-unity"
@@ -372,14 +397,6 @@ summary = {{
 }}
 summary_path.write_text(json.dumps(summary, indent=2) + "\\n", encoding="utf-8")
 PY
-
-if [ "$KEEP_WORKSPACE" != "1" ]; then
-  echo "==> cleanup wsl workspace: $WORK_ROOT"
-  case "$WORK_ROOT" in
-    "$HOME"/r2fu-*) rm -rf "$WORK_ROOT" ;;
-    *) echo "Refusing unsafe cleanup target: $WORK_ROOT" >&2; exit 2 ;;
-  esac
-fi
 """
 
 
@@ -519,7 +536,6 @@ def main(argv: list[str] | None = None) -> int:
 
     r2fu_source_wsl = wsl_path(r2fu_repo, distro=args.distro)
     ros2cs_source_wsl = wsl_path(ros2cs_repo, distro=args.distro)
-    output_dir_wsl = wsl_path(args.output_dir, distro=args.distro)
     logs_dir_wsl = wsl_path(args.logs_dir, distro=args.distro)
 
     zip_path = args.output_dir / f"{args.artifact_basename}.zip"
@@ -529,59 +545,98 @@ def main(argv: list[str] | None = None) -> int:
     run_log_path = args.logs_dir / f"{args.artifact_basename}.build.log"
     script_path = args.temp_dir / f"{args.artifact_basename}.sh"
 
-    backup_dir = None
-    if not args.dry_run and not args.no_backup:
-        backup_dir = backup_existing_outputs([zip_path, sha_path, manifest_path], args.output_dir)
-
-    script = build_wsl_script(
-        workspace_name=args.workspace_name,
-        r2fu_source_wsl=r2fu_source_wsl,
-        ros2cs_source_wsl=ros2cs_source_wsl,
-        r2fu_commit=r2fu_commit,
-        ros2cs_commit=ros2cs_commit,
-        output_dir_wsl=output_dir_wsl,
-        logs_dir_wsl=logs_dir_wsl,
-        artifact_basename=args.artifact_basename,
-        parallel_workers=args.parallel_workers,
-        clean_workspace=not args.no_clean_workspace,
-        skip_tests=args.skip_tests,
-        keep_workspace=args.keep_workspace,
-    )
-    write_lf_script(script_path, script)
-    script_wsl = wsl_path(script_path, distro=args.distro)
-
-    print("Prepared Ubuntu WSL2 artifact rebuild:")
-    print(f"R2FU:   {source_r2fu.get('shortCommit')} {source_r2fu.get('branch')}")
-    print(f"ros2cs: {source_ros2cs.get('shortCommit')} {source_ros2cs.get('branch')}")
-    print(f"script: {script_path}")
-    print(f"output: {zip_path}")
-
     if args.dry_run:
+        output_dir_wsl = wsl_path(args.output_dir, distro=args.distro)
+        script = build_wsl_script(
+            workspace_name=args.workspace_name,
+            r2fu_source_wsl=r2fu_source_wsl,
+            ros2cs_source_wsl=ros2cs_source_wsl,
+            r2fu_commit=r2fu_commit,
+            ros2cs_commit=ros2cs_commit,
+            output_dir_wsl=output_dir_wsl,
+            logs_dir_wsl=logs_dir_wsl,
+            artifact_basename=args.artifact_basename,
+            parallel_workers=args.parallel_workers,
+            clean_workspace=not args.no_clean_workspace,
+            skip_tests=args.skip_tests,
+            keep_workspace=args.keep_workspace,
+        )
+        write_lf_script(script_path, script)
+        print("Prepared Ubuntu WSL2 artifact rebuild:")
+        print(f"R2FU:   {source_r2fu.get('shortCommit')} {source_r2fu.get('branch')}")
+        print(f"ros2cs: {source_ros2cs.get('shortCommit')} {source_ros2cs.get('branch')}")
+        print(f"script: {script_path}")
+        print(f"output: {zip_path}")
         print("Dry run complete; WSL build skipped.")
         return 0
 
-    run_streamed(wsl_command(args.distro, "bash", script_wsl), cwd=root, log_path=run_log_path, name="r2fu ubuntu wsl2 rebuild")
-
-    if not zip_path.exists():
-        raise FileNotFoundError(f"Expected artifact zip was not created: {zip_path}")
-    if not summary_path.exists():
-        raise FileNotFoundError(f"Expected WSL summary was not created: {summary_path}")
-
-    digest = sha256_file(zip_path)
-    sha_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
-    wsl_summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    write_manifest(
-        manifest_path=manifest_path,
-        artifact_name=zip_path.name,
-        zip_path=zip_path,
-        sha256=digest,
-        source_r2fu=source_r2fu,
-        source_ros2cs=source_ros2cs,
-        wsl_summary=wsl_summary,
-        log_path=run_log_path,
-        backup_dir=backup_dir,
-        release_provenance=release_provenance,
+    outputs = [zip_path, sha_path, manifest_path]
+    existing = [path for path in outputs if path.exists()] if not args.no_backup else []
+    backup_dir = (
+        args.output_dir / f"backup_{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        if existing
+        else None
     )
+    with tempfile.TemporaryDirectory(dir=args.output_dir, prefix=".r2fu-wsl2-stage-") as stage_dir:
+        staging = pathlib.Path(stage_dir)
+        staged_zip = staging / zip_path.name
+        staged_sha = staging / sha_path.name
+        staged_manifest = staging / manifest_path.name
+        output_dir_wsl = wsl_path(staging, distro=args.distro)
+        script = build_wsl_script(
+            workspace_name=args.workspace_name,
+            r2fu_source_wsl=r2fu_source_wsl,
+            ros2cs_source_wsl=ros2cs_source_wsl,
+            r2fu_commit=r2fu_commit,
+            ros2cs_commit=ros2cs_commit,
+            output_dir_wsl=output_dir_wsl,
+            logs_dir_wsl=logs_dir_wsl,
+            artifact_basename=args.artifact_basename,
+            parallel_workers=args.parallel_workers,
+            clean_workspace=not args.no_clean_workspace,
+            skip_tests=args.skip_tests,
+            keep_workspace=args.keep_workspace,
+        )
+        write_lf_script(script_path, script)
+        script_wsl = wsl_path(script_path, distro=args.distro)
+
+        print("Prepared Ubuntu WSL2 artifact rebuild:")
+        print(f"R2FU:   {source_r2fu.get('shortCommit')} {source_r2fu.get('branch')}")
+        print(f"ros2cs: {source_ros2cs.get('shortCommit')} {source_ros2cs.get('branch')}")
+        print(f"script: {script_path}")
+        print(f"output: {zip_path}")
+
+        run_streamed(wsl_command(args.distro, "bash", script_wsl), cwd=root, log_path=run_log_path, name="r2fu ubuntu wsl2 rebuild")
+
+        if not staged_zip.exists():
+            raise FileNotFoundError(f"Expected artifact zip was not created: {staged_zip}")
+        if not summary_path.exists():
+            raise FileNotFoundError(f"Expected WSL summary was not created: {summary_path}")
+
+        digest = sha256_file(staged_zip)
+        staged_sha.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
+        wsl_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        write_manifest(
+            manifest_path=staged_manifest,
+            artifact_name=zip_path.name,
+            zip_path=staged_zip,
+            sha256=digest,
+            source_r2fu=source_r2fu,
+            source_ros2cs=source_ros2cs,
+            wsl_summary=wsl_summary,
+            log_path=run_log_path,
+            backup_dir=backup_dir,
+            release_provenance=release_provenance,
+        )
+        # Rewrite artifactPath to the final output slot before atomically promoting staged files.
+        manifest_data = json.loads(staged_manifest.read_text(encoding="utf-8"))
+        manifest_data["artifactPath"] = str(zip_path)
+        staged_manifest.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
+
+        if backup_dir is not None:
+            move_existing_outputs(existing, backup_dir)
+        for path in outputs:
+            (staging / path.name).replace(path)
 
     print("")
     print("Rebuilt and packaged Ubuntu WSL2 artifact:")

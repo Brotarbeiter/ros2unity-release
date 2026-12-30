@@ -18,6 +18,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "validate" / "validate_ros2cs_overlay.py"
@@ -94,6 +95,24 @@ class ValidateRos2csOverlayTests(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "missing required files"):
                 module.validate_required_paths(root, ("lib/dotnet/ros2cs_common.dll",), "ros2cs overlay")
+
+    def test_capture_overlay_environment_uses_preferred_locale_encoding(self):
+        module = load_module()
+        with workspace_tempdir() as directory:
+            install_base = Path(directory) / "install"
+            temp_root = Path(directory) / "tmp"
+            install_base.mkdir()
+            temp_root.mkdir()
+            (install_base / "setup.bat").write_text("@echo off\n", encoding="ascii")
+            completed = mock.Mock(returncode=0, stdout="AMENT_PREFIX_PATH=C:\\overlay\n", stderr="")
+            with (
+                mock.patch.object(module.locale, "getpreferredencoding", return_value="cp936"),
+                mock.patch.object(module.subprocess, "run", return_value=completed) as run_mock,
+            ):
+                captured = module.capture_overlay_environment(install_base, {"TEMP": str(temp_root)})
+            self.assertEqual(captured["AMENT_PREFIX_PATH"], "C:\\overlay")
+            self.assertEqual(run_mock.call_args.kwargs["encoding"], "cp936")
+            self.assertEqual(list(temp_root.iterdir()), [])
 
 
 if __name__ == "__main__":

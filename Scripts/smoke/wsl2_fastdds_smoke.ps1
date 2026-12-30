@@ -3,8 +3,11 @@ param(
     [string]$WorkspaceRoot = "",
     [string]$ProjectPath = "",
     [string]$WorkRoot = "",
+    [string]$WslDistro = "Ubuntu",
     [string]$DomainId = "133",
     [string]$ServerPort = "11811",
+    [string]$PublishTopic = "r2fu_wsl2_fastdds_r2fu_to_wsl",
+    [string]$SubscribeTopic = "r2fu_wsl2_fastdds_wsl_to_r2fu",
     [switch]$SkipRuntime,
     [switch]$SkipPlayStop
 )
@@ -24,8 +27,6 @@ if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
     $WorkRoot = Join-Path $WorkspaceRoot ".build\wsl2-r2fu-runtime-smoke"
 }
 
-$PublishTopic = "r2fu_wsl2_fastdds_r2fu_to_wsl"
-$SubscribeTopic = "r2fu_wsl2_fastdds_wsl_to_r2fu"
 $PublishMarker = "r2fu_to_wsl_discovery_server"
 $SubscribeMarker = "wsl_to_r2fu_discovery_server"
 $WslRosEnvWindows = Join-Path $WorkspaceRoot ".build\wsl2-discovery-test\wsl_ros_env.sh"
@@ -38,6 +39,13 @@ function Require-Path {
     }
 }
 
+function Stop-WslProcessByPattern {
+    param([string]$Pattern)
+    try {
+        & wsl.exe -d $WslDistro -e pkill -KILL -f -- $Pattern 2>$null | Out-Null
+    } catch {}
+}
+
 function Wait-ProcessOrKill {
     param(
         [System.Diagnostics.Process]$Process,
@@ -45,7 +53,7 @@ function Wait-ProcessOrKill {
         [string]$Label
     )
     if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
-        try { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $Process.Id /T /F 2>$null | Out-Null } catch {}
         throw "$Label timed out after $TimeoutSeconds seconds"
     }
     $Process.Refresh()
@@ -54,7 +62,7 @@ function Wait-ProcessOrKill {
 
 function Invoke-WslRos2 {
     param([string[]]$Arguments)
-    $output = & wsl.exe -d Ubuntu -- env `
+    $output = & wsl.exe -d $WslDistro -e env `
         "ROS_DOMAIN_ID=$DomainId" `
         "RMW_IMPLEMENTATION=rmw_fastrtps_cpp" `
         "ROS_DISCOVERY_SERVER=127.0.0.1:$ServerPort" `
@@ -70,7 +78,7 @@ function Start-FastDdsServer {
     param([string]$OutLog, [string]$ErrLog)
     return Start-Process -FilePath "wsl.exe" `
         -ArgumentList @(
-            "-d", "Ubuntu", "--",
+            "-d", $WslDistro, "-e",
             "env",
             "ROS_DOMAIN_ID=$DomainId",
             "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
@@ -156,7 +164,7 @@ function Remove-StaleUnityLock {
 Require-Path $UnityEditor "Unity editor"
 Require-Path $ProjectPath "Unity smoke project"
 Require-Path $WslRosEnvWindows "WSL ROS env helper"
-$WslRosEnv = (& wsl.exe -d Ubuntu -- wslpath -a $WslRosEnvWindows).Trim()
+$WslRosEnv = (& wsl.exe -d $WslDistro -e wslpath -a $WslRosEnvWindows).Trim()
 if ([string]::IsNullOrWhiteSpace($WslRosEnv)) {
     throw "Could not convert WSL ROS env helper path: $WslRosEnvWindows"
 }
@@ -172,7 +180,7 @@ if (Test-Path -LiteralPath $WorkRoot) {
 }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 
-$WslIp = (wsl.exe -d Ubuntu -- bash -lc "hostname -I | awk '{print `$1}'").Trim()
+$WslIp = (& wsl.exe -d $WslDistro -e bash -lc "hostname -I | awk '{print `$1}'").Trim()
 if ([string]::IsNullOrWhiteSpace($WslIp)) {
     throw "Could not determine WSL IP"
 }
@@ -182,6 +190,7 @@ $serverErr = Join-Path $WorkRoot "fastdds-server.err.log"
 $server = Start-FastDdsServer -OutLog $serverOut -ErrLog $serverErr
 $unityRuntime = $null
 $unityPlayStop = $null
+$wslEcho = $null
 
 try {
     Start-Sleep -Seconds 5
@@ -197,7 +206,7 @@ try {
 
         $wslEcho = Start-Process -FilePath "wsl.exe" `
             -ArgumentList @(
-                "-d", "Ubuntu", "--",
+                "-d", $WslDistro, "-e",
                 "env",
                 "ROS_DOMAIN_ID=$DomainId",
                 "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
@@ -278,12 +287,21 @@ try {
 }
 finally {
     if ($unityRuntime -ne $null -and -not $unityRuntime.HasExited) {
-        try { Stop-Process -Id $unityRuntime.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityRuntime.Id /T /F 2>$null | Out-Null } catch {}
     }
     if ($unityPlayStop -ne $null -and -not $unityPlayStop.HasExited) {
-        try { Stop-Process -Id $unityPlayStop.Id -Force -ErrorAction SilentlyContinue } catch {}
+        try { & taskkill /PID $unityPlayStop.Id /T /F 2>$null | Out-Null } catch {}
     }
-    try { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue } catch {}
+    if ($wslEcho -ne $null -and -not $wslEcho.HasExited) {
+        try { & taskkill /PID $wslEcho.Id /T /F 2>$null | Out-Null } catch {}
+    }
+    if ($server -ne $null -and -not $server.HasExited) {
+        try { & taskkill /PID $server.Id /T /F 2>$null | Out-Null } catch {}
+    }
+    # Ensure Linux-side Fast DDS discovery and ROS CLI processes inside WSL2 VM are terminated too.
+    Stop-WslProcessByPattern -Pattern ("fastdds discovery.*-p " + [regex]::Escape($ServerPort))
+    Stop-WslProcessByPattern -Pattern ("ros2 topic echo.*/" + [regex]::Escape($PublishTopic))
+    Stop-WslProcessByPattern -Pattern ("ros2 topic pub.*/" + [regex]::Escape($SubscribeTopic))
     Write-Host "--- fastdds server stdout ---"
     Get-Content -Raw -LiteralPath $serverOut -ErrorAction SilentlyContinue | Write-Host
     Write-Host "--- fastdds server stderr ---"

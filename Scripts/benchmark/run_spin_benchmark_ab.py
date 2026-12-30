@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import random
+import signal
 import statistics
 import subprocess
 import sys
@@ -291,6 +292,19 @@ def summarize_pair(
     }
 
 
+DEFAULT_RUN_TIMEOUT_SECONDS = 300
+
+
+def kill_process_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    else:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def run_one(
     variant: Variant,
     distro: str,
@@ -301,6 +315,7 @@ def run_one(
     iterations: int,
     output_path: Path,
     env_launcher: Path | None,
+    timeout_seconds: int = DEFAULT_RUN_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -343,21 +358,21 @@ def run_one(
         if not env_launcher.is_file():
             raise RuntimeError(f"environment launcher is missing: {env_launcher}")
         command = make_launcher_command(env_launcher, command, variant.install_base)
-    completed = subprocess.run(
-        command,
-        cwd=variant.source_root,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
     log_path = output_path.with_suffix(".log")
-    log_path.write_text(completed.stdout, encoding="utf-8")
-    if completed.returncode != 0:
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        process = subprocess.Popen(command, cwd=variant.source_root, env=environment, stdout=log, stderr=subprocess.STDOUT, text=True)
+        try:
+            returncode = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as error:
+            kill_process_tree(process.pid)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise RuntimeError(f"{variant.name} benchmark timed out after {timeout_seconds}s for {entities}/{load}, see {log_path}") from error
+    if returncode != 0:
         raise RuntimeError(f"{variant.name} benchmark failed for {entities}/{load}, see {log_path}")
-    result = json.loads(output_path.read_text(encoding="utf-8"))
+    result = json.loads(output_path.read_text(encoding="utf-8-sig"))
     if result.get("status") != "PASS":
         raise RuntimeError(
             f"{variant.name} benchmark status is {result.get('status')}: {result.get('statusReason')}"
@@ -386,9 +401,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--iterations", type=int, default=1000)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--env-launcher", type=Path)
+    parser.add_argument("--run-timeout-seconds", type=int, default=DEFAULT_RUN_TIMEOUT_SECONDS)
     args = parser.parse_args(argv)
-    if args.repetitions < 10 or args.warmup < 0 or args.iterations < 1:
-        parser.error("repetitions must be at least 10, iterations must be positive, warmup must be non-negative")
+    if args.repetitions < 10 or args.warmup < 0 or args.iterations < 1 or args.run_timeout_seconds < 1:
+        parser.error("repetitions must be at least 10, iterations and run-timeout-seconds must be positive, warmup must be non-negative")
     return args
 
 
@@ -422,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.iterations,
                     output,
                     args.env_launcher,
+                    args.run_timeout_seconds,
                 )
                 runs.append({
                     "variant": variant.name,
