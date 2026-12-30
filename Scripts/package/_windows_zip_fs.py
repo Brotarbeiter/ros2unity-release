@@ -6,24 +6,22 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
-import hashlib
-import os
+import json
 import pathlib
-import stat
+import shutil
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from r2fu_zip import ASSET_ROOT, STREAMING_ASSET_INDEXES  # noqa: E402
-
-if os.name == "nt":
-    import ctypes
-    from ctypes import wintypes
-    import msvcrt
-
-    final_path_by_handle = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-    final_path_by_handle.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
-    final_path_by_handle.restype = wintypes.DWORD
+from r2fu_zip import (  # noqa: E402
+    ASSET_ROOT,
+    STREAMING_ASSET_INDEXES,
+    iter_asset_files,
+    open_package_file,
+    package_entry_status,
+    package_root,
+    sha256_file,
+    windows_open_path,
+)
 
 
 FORBIDDEN_ENTRY_TOKENS = (
@@ -122,79 +120,6 @@ def iter_package_files(asset_dir: pathlib.Path) -> list[pathlib.Path]:
     return files + iter_asset_files(streaming_assets)
 
 
-def iter_asset_files(asset_dir: pathlib.Path) -> list[pathlib.Path]:
-    files = []
-    directories = [asset_dir]
-    while directories:
-        directory = directories.pop()
-        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
-            raise RuntimeError(f"Expected a package directory: {directory}")
-        for entry in directory.iterdir():
-            mode = package_entry_status(entry).st_mode
-            if stat.S_ISDIR(mode):
-                directories.append(entry)
-            else:
-                files.append(entry)
-    return sorted(files)
-
-
-def package_entry_status(path: pathlib.Path) -> os.stat_result:
-    status = path.lstat()
-    attributes = getattr(status, "st_file_attributes", 0)
-    if stat.S_ISLNK(status.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        raise RuntimeError(f"Linked package entry: {path}")
-    if stat.S_ISREG(status.st_mode):
-        if status.st_nlink > 1:
-            raise RuntimeError(f"Hard-linked package entry: {path}")
-    elif not stat.S_ISDIR(status.st_mode):
-        raise RuntimeError(f"Unsupported package entry type: {path}")
-    return status
-
-
-def package_root(path: pathlib.Path) -> pathlib.Path:
-    path = pathlib.Path(os.path.abspath(path))
-    for directory in (*reversed(path.parents), path):
-        if not stat.S_ISDIR(package_entry_status(directory).st_mode):
-            raise RuntimeError(f"Expected a package directory: {directory}")
-    return path
-
-
-def windows_open_path(stream) -> pathlib.Path:
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = final_path_by_handle(msvcrt.get_osfhandle(stream.fileno()), buffer, len(buffer), 0)
-    if not 0 < length < len(buffer):
-        raise ctypes.WinError(ctypes.get_last_error())
-    name = buffer.value
-    if name.startswith("\\\\?\\UNC\\"):
-        name = "\\\\" + name[8:]
-    return pathlib.Path(name.removeprefix("\\\\?\\"))
-
-
-@contextmanager
-def open_package_file(path: pathlib.Path):
-    before = package_entry_status(path)
-    if not stat.S_ISREG(before.st_mode):
-        raise RuntimeError(f"Expected a regular package file: {path}")
-    with ExitStack() as handles:
-        if os.name == "nt":
-            stream = handles.enter_context(path.open("rb"))
-            if windows_open_path(stream) != path:
-                raise RuntimeError(f"Package file resolves to another path: {path}")
-        else:
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            directory_fd = os.open(path.anchor, flags)
-            handles.callback(os.close, directory_fd)
-            for part in path.parts[1:-1]:
-                directory_fd = os.open(part, flags, dir_fd=directory_fd)
-                handles.callback(os.close, directory_fd)
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
-            stream = handles.enter_context(os.fdopen(fd, "rb"))
-        opened = os.fstat(stream.fileno())
-        if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-            raise RuntimeError(f"Package file changed while opening it: {path}")
-        yield stream
-
-
 def relative_zip_name(asset_dir: pathlib.Path, file_path: pathlib.Path) -> str:
     if file_path == asset_dir or asset_dir in file_path.parents:
         relative = file_path.relative_to(asset_dir).as_posix()
@@ -211,15 +136,6 @@ def legal_files(ros2_for_unity_root: pathlib.Path) -> list[pathlib.Path]:
     if missing:
         raise FileNotFoundError("ROS2 For Unity licence files not found: " + ", ".join(missing))
     return paths
-
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 
@@ -251,5 +167,18 @@ def count_resource_index_files(files: list[pathlib.Path], asset_dir: pathlib.Pat
 
 def count_metadata_files(files: list[pathlib.Path]) -> int:
     return sum(1 for path in files if path.name.startswith("metadata_") and path.suffix.lower() == ".xml")
+
+
+def backup_existing_outputs(existing: list[pathlib.Path], backup_dir: pathlib.Path) -> None:
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    for path in existing:
+        shutil.move(str(path), str(backup_dir / path.name))
+
+
+def validation_toolchain(summary_path: pathlib.Path | None) -> dict[str, object] | None:
+    """Return the toolchain recorded by the validation run that built the asset."""
+    if summary_path is None or not summary_path.exists():
+        return None
+    return json.loads(summary_path.read_text(encoding="utf-8-sig")).get("toolchain")
 
 

@@ -6,6 +6,7 @@
 # - Added opt-in release tag, source pin, and metadata provenance gates.
 # - Added isolated source and run-root forwarding for parallel release matrices.
 # - Forwarded bounded per-child native worker limits to the validation ladder.
+# - Packages the typesupport kit from the ros2cs install prefix of the same build.
 
 """Run the full Windows R2FU validation ladder, then package the zip."""
 
@@ -253,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         release_provenance=release_provenance,
         ros2_for_unity_root=r2fu_root,
         ros2cs_root=ros2cs_root,
+        kit_install_root=(run_root / "install") if run_root is not None else ros2cs_root / f"install-{args.ros_distro}",
+        check_native_loads=True,
     )
     print("")
     print("Rebuilt and packaged artifact:")
@@ -260,6 +263,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"SHA256:   {result.sha256}")
     print(f"SHA FILE: {result.sha256_path}")
     print(f"MANIFEST: {result.manifest_path}")
+    print(f"KIT:      {result.kit_zip_path}")
+    if result.native_load_check:
+        print(f"LOAD CHK: {result.native_load_check['checked']} *_native.dll loaded OK")
     return 0
 
 

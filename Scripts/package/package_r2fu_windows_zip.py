@@ -7,6 +7,7 @@
 # - Records release-critical staged DLL hashes in the artifact manifest.
 # - Records isolated worktree source roots when a parallel release matrix supplies them.
 # - Adds the ROS2 For Unity licence, notice and third-party notices to the zip.
+# - Packages the typesupport kit of the same build together with the zip.
 # - --r2fu-root selects the checkout that supplies them for standalone CLI runs.
 
 """Package the staged Ros2ForUnity Windows asset as a release zip."""
@@ -14,26 +15,29 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack, contextmanager
 import datetime as dt
 import hashlib
 import json
-import os
 import pathlib
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-import zipfile
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from r2fu_zip import ASSET_ROOT, STREAMING_ASSET_INDEXES, checked_zip
+sys.path[:0] = [str(pathlib.Path(__file__).resolve().parents[1]), str(pathlib.Path(__file__).resolve().parent)]
+import package_r2fu_typesupport_kit as typesupport_kit
+from verify_r2fu_windows_native_loads import verify_native_dll_loads
+from r2fu_zip import (
+    ASSET_ROOT,
+    checked_zip,
+    iter_asset_files,
+    open_package_file,
+    package_root,
+    sha256_file,
+    write_entries,
+)
 
-
-if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from _windows_zip_fs import (  # noqa: E402
     COMMON_REQUIRED_FILES,
     FORBIDDEN_ENTRY_TOKENS,
@@ -44,19 +48,15 @@ from _windows_zip_fs import (  # noqa: E402
     ROS2CS_METADATA_PATHS,
     ROS2_FOR_UNITY_METADATA_PATH,
     RUNTIME_BINARY_IDENTITY_PATHS,
+    backup_existing_outputs,
     count_managed_plugins,
     count_metadata_files,
     count_native_plugins,
     count_resource_index_files,
-    iter_asset_files,
     iter_package_files,
     legal_files,
-    open_package_file,
-    package_entry_status,
-    package_root,
     relative_zip_name,
-    sha256_file,
-    windows_open_path,
+    validation_toolchain,
 )
 
 DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_windows_x86_64"
@@ -71,6 +71,8 @@ class PackageResult:
         self.sha256_path = sha256_path
         self.manifest_path = manifest_path
         self.sha256 = sha256
+        self.kit_zip_path: pathlib.Path | None = None
+        self.native_load_check: dict[str, object] | None = None
 
 
 def workspace_root() -> pathlib.Path:
@@ -125,10 +127,7 @@ def write_zip(asset_dir: pathlib.Path, zip_path: pathlib.Path, legal: list[pathl
     legal_entries = {f"{ASSET_ROOT}/{path.name}": path for path in legal or []}
     entries = {relative_zip_name(asset_dir, path): path for path in iter_package_files(asset_dir)}
     entries.update(legal_entries)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name in sorted(entries):
-            with open_package_file(entries[name]) as source, archive.open(name, "w") as target:
-                shutil.copyfileobj(source, target)
+    write_entries(zip_path, entries)
     return len(entries)
 
 
@@ -273,12 +272,6 @@ def validate_release_metadata(
     }
 
 
-def backup_existing_outputs(existing: list[pathlib.Path], backup_dir: pathlib.Path) -> None:
-    backup_dir.mkdir(parents=True, exist_ok=False)
-    for path in existing:
-        shutil.move(str(path), str(backup_dir / path.name))
-
-
 def write_manifest(
     manifest_path: pathlib.Path,
     *,
@@ -296,6 +289,7 @@ def write_manifest(
     release_provenance: dict[str, object] | None,
     ros2_for_unity_root: pathlib.Path | None,
     ros2cs_root: pathlib.Path | None,
+    native_load_check: dict[str, object] | None = None,
 ) -> None:
     files = iter_asset_files(asset_dir)
     # Matrix worktrees are the build inputs; report their identities rather than the idle canonical checkout.
@@ -341,12 +335,9 @@ def write_manifest(
             "Unity Editor Play/Stop runtime smoke is not run by this packaging script.",
         ],
     }
-    # The validation run that built the asset records the Visual Studio toolchain it used.
-    manifest["toolchain"] = (
-        json.loads(validation_summary_path.read_text(encoding="utf-8-sig")).get("toolchain")
-        if validation_summary_path is not None and validation_summary_path.exists()
-        else None
-    )
+    manifest["toolchain"] = validation_toolchain(validation_summary_path)
+    if native_load_check is not None:
+        manifest["validation"]["nativeLoadCheck"] = native_load_check
     if backup_dir is not None:
         manifest["previousArtifactBackup"] = str(backup_dir)
     if release_provenance is not None:
@@ -368,13 +359,17 @@ def package_asset(
     release_provenance: dict[str, object] | None = None,
     ros2_for_unity_root: pathlib.Path | None = None,
     ros2cs_root: pathlib.Path | None = None,
+    kit_install_root: pathlib.Path | None = None,
+    check_native_loads: bool = False,
 ) -> PackageResult:
+    """Package the asset, and with kit_install_root also the typesupport kit; publish all outputs or none."""
     asset_dir = package_root(asset_dir)
     output_dir = output_dir.resolve()
 
     if check_required:
         validate_runtime_closure(asset_dir, ros_distro)
-    legal = legal_files((ros2_for_unity_root or source_repo("ros2-for-unity")).resolve())
+    legal_root = (ros2_for_unity_root or source_repo("ros2-for-unity")).resolve()
+    legal = legal_files(legal_root)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     zip_path = output_dir / f"{artifact_basename}.zip"
@@ -382,6 +377,9 @@ def package_asset(
     manifest_path = output_dir / f"{artifact_basename}.manifest.json"
 
     outputs = [zip_path, sha256_path, manifest_path]
+    if kit_install_root is not None:
+        # The kit moves first, so an interrupted move never leaves a new runtime zip without its kit.
+        outputs = [output_dir / name for name in typesupport_kit.artifact_names(ros_distro, platform)] + outputs
     existing = [path for path in outputs if path.exists()] if backup_existing else []
     backup_dir = output_dir / f"backup_{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}" if existing else None
     with tempfile.TemporaryDirectory(dir=output_dir, prefix=".r2fu-package-") as directory:
@@ -403,6 +401,7 @@ def package_asset(
                 missing = [name for name in required_entries if name not in members or members[name].is_dir()]
                 if missing:
                     raise RuntimeError(f"Required files missing from the Windows ZIP: {', '.join(missing)}")
+        native_load_check = verify_native_dll_loads(staged_zip) if check_native_loads else None
         digest = sha256_file(staged_zip)
         (staging / sha256_path.name).write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
         write_manifest(
@@ -421,12 +420,33 @@ def package_asset(
             release_provenance=release_provenance,
             ros2_for_unity_root=ros2_for_unity_root,
             ros2cs_root=ros2cs_root,
+            native_load_check=native_load_check,
         )
+        if kit_install_root is not None:
+            kit_ros2cs_root = (ros2cs_root or source_repo("ros2cs")).resolve()
+            typesupport_kit.stage_kit(
+                staging,
+                install_root=kit_install_root,
+                runtime_zip=staged_zip,
+                runtime_sha256=digest,
+                ros_distro=ros_distro,
+                platform=platform,
+                release_tag=(release_provenance or {}).get("releaseTag"),
+                toolchain=validation_toolchain(validation_summary_path),
+                ros2_for_unity_root=legal_root,
+                ros2cs_root=kit_ros2cs_root,
+                ros2_for_unity=git_info(legal_root),
+                ros2cs=git_info(kit_ros2cs_root),
+            )
         if backup_dir is not None:
             backup_existing_outputs(existing, backup_dir)
         for path in outputs:
             (staging / path.name).replace(path)
-    return PackageResult(zip_path, sha256_path, manifest_path, digest)
+    result = PackageResult(zip_path, sha256_path, manifest_path, digest)
+    result.native_load_check = native_load_check
+    if kit_install_root is not None:
+        result.kit_zip_path = outputs[0]
+    return result
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -438,6 +458,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--platform", default=DEFAULT_PLATFORM)
     parser.add_argument("--no-backup", action="store_true", help="Overwrite current outputs instead of moving them to backup_<timestamp>.")
     parser.add_argument("--skip-required-check", action="store_true", help="Do not fail when the standard Windows DLL spot-check files are absent.")
+    parser.add_argument("--check-native-loads", action="store_true", help="Load every *_native.dll from the staged ZIP in an isolated process before publishing.")
     parser.add_argument("--validation-summary-path", type=pathlib.Path, default=None, help="Optional full validation summary JSON to record in the manifest.")
     parser.add_argument("--r2fu-root", type=pathlib.Path, default=None, help="ros2-for-unity checkout the asset was built from; its LICENSE.AL2, NOTICE and THIRD_PARTY_NOTICES.md go into the zip. Default: the workspace checkout.")
     return parser.parse_args(argv)
@@ -455,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
         check_required=not args.skip_required_check,
         validation_summary_path=args.validation_summary_path,
         ros2_for_unity_root=args.r2fu_root,
+        check_native_loads=args.check_native_loads,
     )
     print(f"ZIP:      {result.zip_path}")
     print(f"SHA256:   {result.sha256}")

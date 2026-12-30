@@ -8,7 +8,7 @@ Modifications by Jianbin Liu:
 - Added isolated source and run-root parameters for parallel release matrix execution.
 - Treats ParallelWorkers as the bounded native-job limit for one isolated R2FU child.
 - Added owned subst-drive mappings so MSVC receives short logical paths while artifacts remain at long physical paths.
-- Recorded the Visual Studio toolchain of runs that build, and failed fast on CMake caches built by another compiler.
+- Recorded the Visual Studio toolchain, .NET SDK and ROS 2 root of runs that build, and failed fast on CMake caches built by another compiler.
 - Read the baseline tag, path and SHA-256 from native_inventory_baseline.json, and kept the forbidden DLL check when the baseline ZIP is absent.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -164,7 +164,8 @@ $nativePluginCompileSurfaceScript = Join-Path -Path $workspaceRoot -ChildPath "S
 $nativePluginInventoryScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_native_plugin_inventory.py"
 $opensslPreflightScript = Join-Path -Path $workspaceRoot -ChildPath "Scripts\validate\validate_r2fu_windows_openssl.py"
 $assetRoot = Join-Path -Path $r2fuRoot -ChildPath "install\asset\Ros2ForUnity"
-$nativePluginBaseline = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json") -Raw | ConvertFrom-Json
+$nativePluginBaselinePath = Join-Path -Path $PSScriptRoot -ChildPath "native_inventory_baseline.json"
+$nativePluginBaseline = Get-Content -LiteralPath $nativePluginBaselinePath -Raw | ConvertFrom-Json
 $defaultNativePluginExpectedZip = Join-Path -Path $workspaceRoot -ChildPath ("{0}\{1}\windows_x86_64\Ros2ForUnity_{1}_standalone_windows_x86_64.zip" -f $nativePluginBaseline.localDir, $RosDistro)
 $effectiveNativePluginExpectedZip = if ([string]::IsNullOrWhiteSpace($NativePluginExpectedZip)) {
     $defaultNativePluginExpectedZip
@@ -320,19 +321,31 @@ try {
     if (-not $DryRun -and -not $SkipBuild) {
         $envInfo = @{}
         foreach ($line in Get-Content -LiteralPath $envCheckLog) {
-            if ($line -match "^(VS_VERSION|VSDEVCMD|CL)=(.*)$") {
+            if ($line -match "^(ROS2_ROOT|VS_VERSION|VSDEVCMD|CL)=(.*)$") {
                 $envInfo[$Matches[1]] = $Matches[2].Trim()
             }
         }
         if (-not $envInfo["CL"]) {
             throw "$RosDistro environment check did not report the selected cl.exe. See $envCheckLog"
         }
+        if (-not $envInfo["ROS2_ROOT"]) {
+            throw "$RosDistro environment check did not report ROS2_ROOT. See $envCheckLog"
+        }
         Assert-CachedCompilersMatch -BuildBase $buildBase -SelectedCompiler $envInfo["CL"]
+        Invoke-RosCommand -Name "dotnet SDK version" -WorkingDirectory $mappedBuildRoot -Command @("dotnet", "--version")
+        $dotnetSdk = Get-Content -LiteralPath (Join-Path -Path $reportRoot -ChildPath "dotnet_SDK_version.log") |
+            Where-Object { $_ -match "^\d+\.\d+\.\d+\S*$" } | Select-Object -First 1
+        if (-not $dotnetSdk) {
+            throw "dotnet --version did not report an SDK version in the $RosDistro environment."
+        }
         $script:Toolchain = [ordered]@{
             vsVersion = $envInfo["VS_VERSION"]
             vsDevCmd = $envInfo["VSDEVCMD"]
             cl = $envInfo["CL"]
             clFileVersion = if (Test-Path -LiteralPath $envInfo["CL"]) { (Get-Item -LiteralPath $envInfo["CL"]).VersionInfo.FileVersion } else { $null }
+            # Select-Object keeps Get-Content's note properties, which ConvertTo-Json would write out.
+            dotnetSdk = [string]::Copy($dotnetSdk)
+            ros2Root = $envInfo["ROS2_ROOT"]
         }
     }
 

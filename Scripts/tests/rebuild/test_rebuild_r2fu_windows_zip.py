@@ -127,6 +127,8 @@ class RebuildR2FUWindowsArtifactZipTest(unittest.TestCase):
                 sha256="a" * 64,
                 sha256_path=output_dir / "artifact.sha256.txt",
                 manifest_path=output_dir / "artifact.manifest.json",
+                kit_zip_path=output_dir / "kit.zip",
+                native_load_check={"checked": 1, "failed": 0},
             )
             with mock.patch.object(module, "validate_release_source_identity", return_value={
                 "releaseTag": "v0.8.1",
@@ -161,6 +163,14 @@ class RebuildR2FUWindowsArtifactZipTest(unittest.TestCase):
             self.assertIn("ros2cs_root", package_kwargs)
             self.assertEqual(package_kwargs["ros2_for_unity_root"], r2fu_root)
             self.assertEqual(package_kwargs["ros2cs_root"], ros2cs_root)
+            self.assertEqual(package_kwargs["kit_install_root"], run_root / "install")
+            self.assertTrue(package_kwargs["check_native_loads"])
+
+            with mock.patch.object(module.subprocess, "run"), mock.patch.object(
+                module.packager, "package_asset", return_value=result
+            ) as package_asset:
+                module.main(["--ros-distro", "humble", "--ros2cs-root", str(ros2cs_root), "--output-dir", str(output_dir)])
+            self.assertEqual(package_asset.call_args.kwargs["kit_install_root"], ros2cs_root / "install-humble")
 
     def test_release_source_identity_requires_matching_tags_and_pin(self):
         module = load_module()
