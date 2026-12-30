@@ -44,7 +44,11 @@ class SetUnityFirewallRulesTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             script = pathlib.Path(directory) / "test.ps1"
-            script.write_text("$ErrorActionPreference = 'Stop'\n" + helpers + "\n" + body + "\n", encoding="utf-8")
+            script.write_text(
+                "[CmdletBinding(SupportsShouldProcess = $true)]\nparam()\n$ErrorActionPreference = 'Stop'\n"
+                + helpers + "\n" + body + "\n",
+                encoding="utf-8",
+            )
             return subprocess.run(
                 [engine, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
                 capture_output=True,
@@ -61,7 +65,7 @@ $script:Rules = @(
 )
 function NetSecurity\Get-NetFirewallRule { param([string]$DisplayName, [string]$ErrorAction) return $script:Rules }
 function NetSecurity\Get-NetFirewallApplicationFilter {
-    param([Parameter(ValueFromPipeline)]$Rule, [string]$ErrorAction)
+    param([Parameter(ValueFromPipeline)]$Rule)
     process { return [pscustomobject]@{ Program = $Rule.Program } }
 }
 $exact = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $target)
