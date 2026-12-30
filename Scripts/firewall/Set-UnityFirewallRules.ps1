@@ -1,5 +1,5 @@
 <# 
-Copyright (c) 2026 Jianbin Liu-CFLab.
+Copyright (c) 2026 Jianbin Liu.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -52,7 +52,9 @@ param(
     [ValidateSet("Any", "Domain", "Private", "Public")]
     [string[]]$Profile = @("Any"),
 
-    [switch]$KeepExistingBlockRules
+    [switch]$KeepExistingBlockRules,
+
+    [switch]$DisableAllUnityEditorBlockRules
 )
 
 $ErrorActionPreference = "Stop"
@@ -170,7 +172,10 @@ function Get-UnityFirewallRuleInfo {
 }
 
 function Get-UnityEditorBlockRuleCandidates {
-    param([string]$ResolvedUnityPath)
+    param(
+        [string]$ResolvedUnityPath,
+        [switch]$IncludeOtherUnityEditors
+    )
 
     $rules = @()
     $patterns = @("*Unity*Editor*", "*Unity*")
@@ -188,8 +193,10 @@ function Get-UnityEditorBlockRuleCandidates {
                 return $false
             }
 
-            return ((Test-IsRequestedUnityProgram -ProgramPath $app.Program -ResolvedUnityPath $ResolvedUnityPath) -or
-                    (Test-LooksLikeUnityEditorProgram -ProgramPath $app.Program))
+            if (Test-IsRequestedUnityProgram -ProgramPath $app.Program -ResolvedUnityPath $ResolvedUnityPath) {
+                return $true
+            }
+            return ($IncludeOtherUnityEditors -and (Test-LooksLikeUnityEditorProgram -ProgramPath $app.Program))
         }
 }
 
@@ -214,9 +221,12 @@ function Remove-R2FURules {
 }
 
 function Disable-UnityBlockRules {
-    param([string]$ResolvedUnityPath)
+    param(
+        [string]$ResolvedUnityPath,
+        [switch]$IncludeOtherUnityEditors
+    )
 
-    $blockRules = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $ResolvedUnityPath)
+    $blockRules = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $ResolvedUnityPath -IncludeOtherUnityEditors:$IncludeOtherUnityEditors)
 
     foreach ($entry in $blockRules) {
         if ($PSCmdlet.ShouldProcess($entry.DisplayName, "Disable existing Unity Editor Block rule")) {
@@ -235,21 +245,36 @@ function Install-R2FURules {
         [string[]]$Profiles
     )
 
-    Remove-R2FURules -Prefix $Prefix
-
+    $profileValue = "Any"
+    if ($Profiles -notcontains "Any") {
+        $profileValue = $Profiles -join ","
+    }
     $settings = @{
         Action = "Allow"
         Program = $ResolvedUnityPath
         Enabled = "True"
-        Profile = "Any"
+        Profile = $profileValue
     }
-    if ($Profiles -notcontains "Any") {
-        $settings.Profile = $Profiles -join ","
-    }
+    # Update existing rules in place before removing duplicates so no gap with zero allow rules occurs.
     foreach ($direction in @("Inbound", "Outbound")) {
         $displayName = "$Prefix $direction Allow"
-        if ($PSCmdlet.ShouldProcess($displayName, "Create firewall rule")) {
-            NetSecurity\New-NetFirewallRule -DisplayName $displayName -Direction $direction @settings | Out-Null
+        $existing = @(NetSecurity\Get-NetFirewallRule -DisplayName ([WildcardPattern]::Escape($displayName)) -ErrorAction SilentlyContinue)
+        if ($existing.Count -eq 0) {
+            if ($PSCmdlet.ShouldProcess($displayName, "Create firewall rule")) {
+                NetSecurity\New-NetFirewallRule -DisplayName $displayName -Direction $direction @settings | Out-Null
+            }
+            continue
+        }
+
+        $primary = $existing[0]
+        if ($PSCmdlet.ShouldProcess($displayName, "Update firewall rule in place")) {
+            NetSecurity\Set-NetFirewallRule -InputObject $primary -Direction $direction -Action "Allow" -Enabled "True" -Profile $profileValue | Out-Null
+            NetSecurity\Set-NetFirewallApplicationFilter -AssociatedNetFirewallRule $primary -Program $ResolvedUnityPath | Out-Null
+        }
+        foreach ($extra in $existing | Select-Object -Skip 1) {
+            if ($PSCmdlet.ShouldProcess($extra.DisplayName, "Remove duplicate firewall rule")) {
+                NetSecurity\Remove-NetFirewallRule -InputObject $extra | Out-Null
+            }
         }
     }
 }
@@ -277,7 +302,7 @@ switch ($Mode) {
         if (-not $KeepExistingBlockRules) {
             Write-Host ""
             Write-Host "Checking Unity Editor Block rules to disable..." -ForegroundColor Cyan
-            $disabledBlockRuleCount = Disable-UnityBlockRules -ResolvedUnityPath $resolvedUnityPath
+            $disabledBlockRuleCount = Disable-UnityBlockRules -ResolvedUnityPath $resolvedUnityPath -IncludeOtherUnityEditors:$DisableAllUnityEditorBlockRules
         }
 
         Write-Host "Installed firewall allow rules for:" -ForegroundColor Green
@@ -289,7 +314,7 @@ switch ($Mode) {
             Write-Host "Disabled Unity Editor Block rules: $disabledBlockRuleCount" -ForegroundColor Yellow
         }
 
-        $remainingBlocks = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $resolvedUnityPath)
+        $remainingBlocks = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $resolvedUnityPath -IncludeOtherUnityEditors:$DisableAllUnityEditorBlockRules)
         if ($remainingBlocks.Count -gt 0) {
             Write-Host ""
             Write-Host "WARNING: enabled Unity-related Block rules still exist:" -ForegroundColor Red
@@ -323,7 +348,7 @@ switch ($Mode) {
 
         Write-Host ""
         Write-Host "Enabled Unity Editor Block rule candidates:" -ForegroundColor Cyan
-        $blockRules = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $resolvedUnityPath)
+        $blockRules = @(Get-UnityEditorBlockRuleCandidates -ResolvedUnityPath $resolvedUnityPath -IncludeOtherUnityEditors:$DisableAllUnityEditorBlockRules)
         if ($blockRules.Count -eq 0) {
             Write-Host "  none" -ForegroundColor Green
         }

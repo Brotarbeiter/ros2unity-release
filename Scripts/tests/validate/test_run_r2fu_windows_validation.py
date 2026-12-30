@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 Jianbin Liu-CFLab.
+# Modifications Copyright (c) 2026 Jianbin Liu.
 #
 # Modifications by Jianbin Liu:
 # - Added regression coverage for transparent Windows long-path subst-drive mapping.

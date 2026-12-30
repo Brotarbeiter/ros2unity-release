@@ -22,6 +22,11 @@ import shutil
 import subprocess
 import sys
 
+SCRIPT_PACKAGE_DIR = pathlib.Path(__file__).resolve().parents[1] / "package"
+if str(SCRIPT_PACKAGE_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_PACKAGE_DIR))
+import package_r2fu_windows_zip as packager  # noqa: E402
+
 
 REQUIRED_ROS_DISTROS = ("humble", "jazzy", "lyrical")
 BYTES_PER_GIB = 1024 ** 3
@@ -211,7 +216,7 @@ def rebuild_command(
 ) -> list[str]:
     """Build one full release-ladder command without falling back to shared staging paths."""
     script = workspace_root / "Scripts" / "rebuild" / "rebuild_r2fu_windows_zip.py"
-    output_dir = workspace_root / "artifacts" / "ros2-for-unity" / paths.ros_distro / "windows_x86_64"
+    output_dir = workspace_root / "artifacts" / "ros2-for-unity" / paths.ros_distro / packager.DEFAULT_PLATFORM
     return [
         sys.executable,
         str(script),

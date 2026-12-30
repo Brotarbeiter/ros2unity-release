@@ -609,6 +609,62 @@ class PublishR2FUWindowsReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "points at"):
                 module.ensure_tag_matches_source("owner/repo", "v1.0.0-rc.1", built_sha)
 
+    def test_write_attestation_refuses_to_overwrite_existing_file(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            artifacts = root / "artifacts"
+            self.write_all_artifacts(module, artifacts)
+            attestation = root / "existing.json"
+            attestation.write_text("do not overwrite\n", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                module.main([
+                    "--artifact-root", str(artifacts),
+                    "--release-tag", self.release_tag,
+                    "--write-attestation", str(attestation),
+                ])
+            self.assertEqual(attestation.read_text(encoding="utf-8"), "do not overwrite\n")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required to test signing")
+    def test_verify_attestation_rejects_wrong_principal_and_namespace(self):
+        module = load_module()
+        for label, principal, namespace in (
+            ("principal", "other-signer", "ros2unity-release"),
+            ("namespace", "r2fu-release-builder", "other-namespace"),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                artifacts = root / "artifacts"
+                self.write_all_artifacts(module, artifacts)
+                attestation = root / "release.json"
+                self.assertEqual(module.main([
+                    "--artifact-root", str(artifacts),
+                    "--release-tag", self.release_tag,
+                    "--repo", "owner/repo",
+                    "--write-attestation", str(attestation),
+                ]), 0)
+                key = root / "builder"
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+                subprocess.run(
+                    ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace, str(attestation)],
+                    check=True,
+                    capture_output=True,
+                )
+                signers = root / "allowed_signers"
+                signers.write_text(
+                    f"{principal} " + key.with_suffix(".pub").read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, "signature verification failed"):
+                    module.main([
+                        "--artifact-root", str(artifacts),
+                        "--release-tag", self.release_tag,
+                        "--repo", "owner/repo",
+                        "--attestation", str(attestation),
+                        "--allowed-signers", str(signers),
+                        "--dry-run",
+                    ])
+
 
 if __name__ == "__main__":
     unittest.main()
