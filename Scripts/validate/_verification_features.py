@@ -20,7 +20,9 @@ if str(SCRIPTS_ROOT / "validate") not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT / "validate"))
 from _verification_env import (  # noqa: E402
     apply_env_overrides,
+    popen_session_kwargs,
     rmw_env_override,
+    terminate_process_tree,
     verify_reported_zip_sha256,
     verify_rmw_in_log_text,
 )
@@ -219,7 +221,7 @@ def run_rclpy_action_interop(
     with py_log_a.open("w", encoding="utf-8") as plf:
         py_proc = subprocess.Popen(
             [sys.executable, "-B", str(enter_env), "--temp-root", str(work / "ta"), "--quiet", "--", "python", str(py_script), "server", act_a, str(ready_a)],
-            env=py_env, stdout=plf, stderr=subprocess.STDOUT, text=True,
+            env=py_env, stdout=plf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs(),
         )
         try:
             deadline = time.monotonic() + 60
@@ -233,7 +235,7 @@ def run_rclpy_action_interop(
             rc_py_a = py_proc.wait(timeout=45)
         finally:
             if py_proc.poll() is None:
-                py_proc.kill()
+                terminate_process_tree(py_proc)
     txt_cs_a = cs_log_a.read_text(encoding="utf-8", errors="ignore")
     txt_py_a = py_log_a.read_text(encoding="utf-8", errors="ignore")
     ok_a = (
@@ -247,7 +249,10 @@ def run_rclpy_action_interop(
     cs_log_b, py_log_b = attempt_dir / "py-client-cs-server.cs.log", attempt_dir / "py-client-cs-server.py.log"
     full_cs_env = apply_env_overrides(os.environ, cs_env, unset_env)
     with cs_log_b.open("w", encoding="utf-8") as clf:
-        cs_proc = subprocess.Popen([exe, "server", act_b, str(ready_b)], cwd=str(out_dir), env=full_cs_env, stdout=clf, stderr=subprocess.STDOUT, text=True)
+        cs_proc = subprocess.Popen(
+            [exe, "server", act_b, str(ready_b)], cwd=str(out_dir), env=full_cs_env,
+            stdout=clf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs(),
+        )
         try:
             deadline = time.monotonic() + 30
             while not ready_b.exists():
@@ -263,7 +268,7 @@ def run_rclpy_action_interop(
             rc_cs_b = cs_proc.wait(timeout=45)
         finally:
             if cs_proc.poll() is None:
-                cs_proc.kill()
+                terminate_process_tree(cs_proc)
     txt_py_b = py_log_b.read_text(encoding="utf-8", errors="ignore")
     txt_cs_b = cs_log_b.read_text(encoding="utf-8", errors="ignore")
     ok_b = (

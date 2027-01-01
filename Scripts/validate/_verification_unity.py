@@ -26,6 +26,7 @@ from _verification_env import (  # noqa: E402
     apply_env_overrides,
     detect_actual_unity_version,
     list_active_processes,
+    popen_session_kwargs,
     rmw_env_override,
     terminate_process_tree,
     verify_reported_zip_sha256,
@@ -129,7 +130,7 @@ def run_cmd(
 ) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     full_env = apply_env_overrides(os.environ, env, unset_env)
-    popen_kwargs: dict[str, object] = {} if os.name == "nt" else {"start_new_session": True}
+    popen_kwargs = popen_session_kwargs()
     with log_path.open("w", encoding="utf-8") as lf:
         lf.write(f"cwd={cwd}\ncmd={cmd}\n")
         if env:
@@ -443,7 +444,7 @@ def run_f12_item(
         "-logFile", str(f12_log),
     ]
     with obs_log.open("w", encoding="utf-8") as olf:
-        obs = subprocess.Popen(obs_cmd, env=obs_env, stdout=olf, stderr=subprocess.STDOUT, text=True)
+        obs = subprocess.Popen(obs_cmd, env=obs_env, stdout=olf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs())
         try:
             deadline = time.monotonic() + 120
             while not (signal_dir / "observer_ready").exists():
@@ -490,7 +491,7 @@ def run_f12_item(
                 try:
                     obs.wait(timeout=15)
                 except subprocess.TimeoutExpired:
-                    obs.kill()
+                    terminate_process_tree(obs)
             for leftover in (probe_dst, probe_meta):
                 if leftover.exists():
                     leftover.unlink()

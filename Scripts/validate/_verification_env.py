@@ -151,6 +151,11 @@ def verify_reported_zip_sha256(reported: object, expected_zip_sha256: str, *, la
     return None
 
 
+def popen_session_kwargs() -> dict[str, object]:
+    """Start child processes in their own group on POSIX so tree termination stays isolated."""
+    return {} if os.name == "nt" else {"start_new_session": True}
+
+
 def terminate_process_tree(proc: subprocess.Popen[object]) -> None:
     """Force-terminate only the process tree rooted at `proc.pid`."""
     if os.name == "nt":

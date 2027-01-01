@@ -358,18 +358,47 @@ class ReleaseVerificationTests(unittest.TestCase):
                 self.assertEqual(meta["counts"]["inconclusive"], inconclusive)
 
     def test_run_cmd_timeout_terminates_process_tree_and_records_log(self) -> None:
+        import os
+        import subprocess
+        import time
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            log_path = root / "timeout.log"
-            rc = vu.run_cmd(
-                [sys.executable, "-u", "-c", "import time; print('child-started', flush=True); time.sleep(30)"],
-                log_path, cwd=root, timeout_seconds=0.5,
+            pid_file = root / "grandchild.pid"
+            script = (
+                "import pathlib, subprocess, sys, time\n"
+                "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(gc.pid), encoding='utf-8')\n"
+                "print('child-started', flush=True)\n"
+                "time.sleep(60)\n"
             )
+            log_path = root / "timeout.log"
+            rc = vu.run_cmd([sys.executable, "-u", "-c", script], log_path, cwd=root, timeout_seconds=1.2)
             self.assertEqual(rc, 124)
             text = log_path.read_text(encoding="utf-8")
             self.assertIn("child-started", text)
-            self.assertIn("TIMEOUT after 0.5s", text)
+            self.assertIn("TIMEOUT after 1.2s", text)
             self.assertIn("exitCode=124", text)
+            self.assertTrue(pid_file.is_file(), "grandchild pid file was not written before timeout")
+            gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            # Give the OS a moment to reap the terminated grandchild before asserting it is gone.
+            alive = True
+            for _ in range(20):
+                if os.name == "nt":
+                    out = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {gc_pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, check=False,
+                    ).stdout
+                    alive = f'"{gc_pid}"' in out
+                else:
+                    try:
+                        os.kill(gc_pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+                if not alive:
+                    break
+                time.sleep(0.1)
+            self.assertFalse(alive, f"grandchild PID {gc_pid} survived timeout cleanup")
 
     def test_unity_actions_player_run_uses_explicit_timeout(self) -> None:
         import _verification_features as vf
