@@ -47,13 +47,14 @@ def launch_zenoh_router_with_env(
     *, distro: str, ros2_windows_root: pathlib.Path, router_log: pathlib.Path,
     extra_env: dict[str, str], unset_env: tuple[str, ...],
 ) -> subprocess.Popen[str]:
-    router_exe = ros2_windows_root.resolve() / f"ros2_{distro}" / "Lib" / "rmw_zenoh_cpp" / "rmw_zenohd.exe"
+    ros2_root = ros2_windows_root.resolve() / f"ros2_{distro}"
+    router_exe = ros2_root / "Lib" / "rmw_zenoh_cpp" / "rmw_zenohd.exe"
     if not router_exe.is_file():
         raise FileNotFoundError(f"Zenoh router executable not found: {router_exe}")
     enter_env = SCRIPTS_ROOT / "env" / ENV_SCRIPT_NAMES[distro]
     router_log.parent.mkdir(parents=True, exist_ok=True)
     full_env = apply_env_overrides(os.environ, extra_env, unset_env)
-    cmd = [sys.executable, "-B", str(enter_env), "--quiet", "--", str(router_exe)]
+    cmd = [sys.executable, "-B", str(enter_env), "--ros2-root", str(ros2_root), "--quiet", "--", str(router_exe)]
     with router_log.open("w", encoding="utf-8", errors="replace") as lf:
         return subprocess.Popen(
             cmd, cwd=str(SCRIPTS_ROOT.parent), env=full_env,

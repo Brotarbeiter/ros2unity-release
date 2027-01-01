@@ -104,6 +104,8 @@ def run_unity_actions_item(
         if expected_rmw == "rmw_zenoh_cpp":
             if ros2_windows_root is None:
                 return 2, [], {"error": "ros2_windows_root is required for rmw_zenoh_cpp"}
+            # Ensure no external router/toolchain process is running before launching our own router.
+            wait_for_idle_toolchain()
             z_env, port_mode = prepare_zenoh_port_override(zip_path, scratch_root / "zcfg", zenoh_port)
             rmw_env.update(z_env)
             extra_meta["zenohPort"] = port_mode
@@ -114,7 +116,8 @@ def run_unity_actions_item(
             time.sleep(1.0)
             if router_proc.poll() is not None:
                 return 1, [], {**extra_meta, "error": f"Zenoh router exited early ({router_proc.returncode})"}
-        wait_for_idle_toolchain()
+        ignored_pids = (router_proc.pid,) if router_proc is not None and router_proc.poll() is None else ()
+        wait_for_idle_toolchain(ignored_tree_root_pids=ignored_pids)
         xml_path = attempt_dir / "EditMode-Actions.xml"
         em_log = attempt_dir / "EditMode-Actions.log"
         em_cmd = [
@@ -141,7 +144,8 @@ def run_unity_actions_item(
             return (rc if rc != 0 else 1), em_cmd, {**extra_meta, "counts": counts, "passedTests": passed_names, "missingTests": missing_tests}
         player_meta: dict[str, object] = {}
         for backend in ("mono", "il2cpp"):
-            wait_for_idle_toolchain()
+            ignored_pids = (router_proc.pid,) if router_proc is not None and router_proc.poll() is None else ()
+            wait_for_idle_toolchain(ignored_tree_root_pids=ignored_pids)
             out_exe = scratch_root / "ap" / distro / expected_rmw / backend / f"a{attempt_num}" / "Probe.exe"
             b_cmd = [
                 str(unity_editor), "-batchmode", "-nographics", "-projectPath", str(host_dir),

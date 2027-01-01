@@ -68,7 +68,7 @@ class ReleaseVerificationActionTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (attempt_dir / "EditMode-Actions.log").write_text("RMW: rmw_zenoh_cpp\n", encoding="utf-8")
-            fake_router = mock.Mock()
+            fake_router = mock.Mock(pid=4242)
             fake_router.poll.return_value = None
 
             def fake_run(cmd, log_path, *, cwd, env=None, unset_env=(), timeout_seconds=None):
@@ -85,7 +85,7 @@ class ReleaseVerificationActionTests(unittest.TestCase):
 
             item = {"id": "actions-unity-lyrical-win-zenoh", "distro": "lyrical", "rmw": "rmw_zenoh_cpp"}
             with mock.patch.object(vf, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
-                    mock.patch.object(vf, "wait_for_idle_toolchain", return_value=None), \
+                    mock.patch.object(vf, "wait_for_idle_toolchain", return_value=None) as mock_wait, \
                     mock.patch.object(vf, "prepare_zenoh_port_override", return_value=({}, "default:7447")), \
                     mock.patch.object(vf, "launch_zenoh_router_with_env", return_value=fake_router), \
                     mock.patch.object(vf, "terminate_process_tree") as mock_term, \
@@ -99,6 +99,14 @@ class ReleaseVerificationActionTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 1)
             self.assertFalse(meta["players"]["mono"]["markers"]["RV_ACTION_TIMEOUT_PASS"])
+            self.assertEqual(
+                mock_wait.call_args_list,
+                [
+                    mock.call(),
+                    mock.call(ignored_tree_root_pids=(4242,)),
+                    mock.call(ignored_tree_root_pids=(4242,)),
+                ],
+            )
             mock_term.assert_called_once_with(fake_router)
 
     def test_dispatch_player_rclpy_action_interop_uses_host_editor(self) -> None:
@@ -118,6 +126,35 @@ class ReleaseVerificationActionTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             m.assert_called_once()
+
+    def test_wait_for_idle_exempts_only_owned_zenoh_process_tree(self) -> None:
+        import _verification_env as ve
+        with mock.patch.object(ve.os, "name", "nt"), \
+                mock.patch.object(ve, "list_process_tree_pids", return_value={"1000", "1001", "1002"}), \
+                mock.patch.object(ve.time, "sleep", return_value=None):
+            with mock.patch.object(ve, "list_active_processes", return_value=[("rmw_zenohd.exe", "1002")]):
+                ve.wait_for_idle_toolchain(poll_seconds=0.0, max_wait_seconds=0.0, ignored_tree_root_pids=(1000,))
+            with mock.patch.object(ve, "list_active_processes", return_value=[("rmw_zenohd.exe", "1002"), ("rmw_zenohd.exe", "2002")]):
+                with self.assertRaisesRegex(RuntimeError, "rmw_zenohd.exe"):
+                    ve.wait_for_idle_toolchain(poll_seconds=0.0, max_wait_seconds=0.0, ignored_tree_root_pids=(1000,))
+
+    def test_launch_zenoh_router_passes_custom_ros2_root(self) -> None:
+        import _verification_action_interop as vai
+        with tempfile.TemporaryDirectory() as directory:
+            custom_root = pathlib.Path(directory) / "custom-ros2"
+            ros2_root = custom_root / "ros2_lyrical"
+            router_exe = ros2_root / "Lib" / "rmw_zenoh_cpp" / "rmw_zenohd.exe"
+            router_exe.parent.mkdir(parents=True)
+            router_exe.write_bytes(b"exe")
+            with mock.patch.object(vai.subprocess, "Popen") as mock_popen:
+                vai.launch_zenoh_router_with_env(
+                    distro="lyrical", ros2_windows_root=custom_root,
+                    router_log=pathlib.Path(directory) / "router.log", extra_env={}, unset_env=(),
+                )
+            cmd = mock_popen.call_args.args[0]
+            idx = cmd.index("--ros2-root")
+            self.assertEqual(pathlib.Path(cmd[idx + 1]), ros2_root.resolve())
+            self.assertEqual(pathlib.Path(cmd[-1]), router_exe.resolve())
 
 
 if __name__ == "__main__":

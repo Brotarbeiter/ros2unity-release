@@ -39,13 +39,49 @@ def list_active_processes(names: tuple[str, ...] = FOREIGN_PROC_NAMES) -> list[t
     return matches
 
 
-def wait_for_idle_toolchain(poll_seconds: float = 5.0, max_wait_seconds: float = 600.0) -> None:
+def list_process_tree_pids(root_pid: int) -> set[str]:
+    """Return `root_pid` and all currently alive descendant PIDs as strings."""
+    if os.name != "nt":
+        return {str(root_pid)}
+    proc = subprocess.run(
+        [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId)\" }",
+        ],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    children: dict[int, list[int]] = {}
+    for line in (proc.stdout or "").splitlines():
+        parts = line.strip().split(",")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    seen: set[int] = {root_pid}
+    stack = [root_pid]
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return {str(pid) for pid in seen}
+
+
+def wait_for_idle_toolchain(
+    poll_seconds: float = 5.0,
+    max_wait_seconds: float = 600.0,
+    ignored_tree_root_pids: tuple[int, ...] = (),
+) -> None:
     """Wait until no external CI runner, Unity, compiler, or Zenoh processes are active; never kill them."""
     if os.name != "nt":
         return
     deadline = time.monotonic() + max_wait_seconds
     while True:
         active = list_active_processes()
+        if active and ignored_tree_root_pids:
+            ignored_pids: set[str] = set()
+            for root_pid in ignored_tree_root_pids:
+                ignored_pids.update(list_process_tree_pids(root_pid))
+            active = [(name, pid) for name, pid in active if pid not in ignored_pids]
         if not active:
             return
         names = sorted({name for name, _ in active})
