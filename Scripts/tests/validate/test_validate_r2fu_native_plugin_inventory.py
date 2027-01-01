@@ -335,6 +335,70 @@ class ValidateR2FUNativePluginInventoryTests(unittest.TestCase):
             entries = MODULE.load_expected_removed(config_path, distro)
             self.assertEqual(entries, [], distro)
 
+    def test_expected_added_accepts_only_listed_additions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            added = "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_c_native.dll"
+            expected = root / "expected.zip"
+            self.write_zip(expected, ["Plugins/Windows/x86_64/rcl.dll"])
+            digest = hashlib.sha256(expected.read_bytes()).hexdigest()
+            config = root / "baseline.json"
+            config.write_text(json.dumps({"expectedAdded": {"jazzy": [added]}}), encoding="utf-8")
+
+            good_asset = self.make_asset(root / "good", [
+                "rcl.dll",
+                "example_interfaces_action_fibonacci__rosidl_typesupport_c_native.dll",
+            ])
+            report_path = root / "good.json"
+            self.assertEqual(MODULE.main([
+                "--asset-dir", str(good_asset),
+                "--expected-zip", str(expected),
+                "--expected-sha256", digest,
+                "--expected-removed-config", str(config),
+                "--ros-distro", "jazzy",
+                "--report", str(report_path),
+            ]), 0)
+            written = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["expectedNativeDllCount"], 2)
+            self.assertEqual(written["baselineNativeDllCount"], 1)
+            self.assertEqual(written["expectedAdded"], [added])
+
+            missing_added = self.make_asset(root / "missing_added", ["rcl.dll"])
+            with self.assertRaisesRegex(MODULE.InventoryError, "example_interfaces_action_fibonacci"):
+                MODULE.validate_inventory(
+                    asset_dir=missing_added,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_added=[added],
+                )
+
+            with self.assertRaisesRegex(MODULE.InventoryError, "already present in expected ZIP"):
+                MODULE.validate_inventory(
+                    asset_dir=good_asset,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_added=["Plugins/Windows/x86_64/rcl.dll"],
+                )
+
+            with self.assertRaisesRegex(MODULE.InventoryError, "both expectedRemoved and expectedAdded"):
+                MODULE.validate_inventory(
+                    asset_dir=good_asset,
+                    expected_zip=expected,
+                    expected_sha256=digest,
+                    ros_distro="jazzy",
+                    expected_removed=["Plugins/Windows/x86_64/rcl.dll"],
+                    expected_added=["Plugins/Windows/x86_64/rcl.dll"],
+                )
+
+    def test_baseline_expected_added_lists_12_unique_action_libs_per_distro(self) -> None:
+        config_path = SCRIPT_PATH.parent / "native_inventory_baseline.json"
+        for distro in ("humble", "jazzy", "lyrical"):
+            entries = MODULE.load_expected_added(config_path, distro)
+            self.assertEqual(len(entries), 12, distro)
+            self.assertEqual(len(set(entries)), 12, distro)
+
 
 if __name__ == "__main__":
     unittest.main()

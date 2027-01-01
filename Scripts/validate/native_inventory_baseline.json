@@ -6,5 +6,49 @@
     "humble": "3c42104dad0b15cc021cb2ce36750d82cc13a26aa65918d7c9258f254d6ccee5",
     "jazzy": "6a5d131e49178cdca0e9a36411fde10c5fa50ccf63632eb3c0ab01cb25f37850",
     "lyrical": "d16841d3599352f4a325edcb905ee61b2d62cba43969c5a06e1c9c4c751d082a"
+  },
+  "expectedAdded": {
+    "humble": [
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_introspection_c_native.dll"
+    ],
+    "jazzy": [
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_introspection_c_native.dll"
+    ],
+    "lyrical": [
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/example_interfaces_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_fibonacci__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/test_msgs_action_nested_message__rosidl_typesupport_introspection_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_fastrtps_c_native.dll",
+      "Plugins/Windows/x86_64/tf2_msgs_action_lookup_transform__rosidl_typesupport_introspection_c_native.dll"
+    ]
   }
 }

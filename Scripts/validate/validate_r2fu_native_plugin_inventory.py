@@ -101,13 +101,22 @@ def validate_forbidden_only(*, asset_dir: pathlib.Path, ros_distro: str) -> dict
 
 def load_expected_removed(config_path: pathlib.Path, ros_distro: str) -> list[str]:
     """Read the exact allowlisted baseline removals for one ROS distro."""
+    return _load_expected_list(config_path, "expectedRemoved", ros_distro)
+
+
+def load_expected_added(config_path: pathlib.Path, ros_distro: str) -> list[str]:
+    """Read the exact allowlisted baseline additions for one ROS distro."""
+    return _load_expected_list(config_path, "expectedAdded", ros_distro)
+
+
+def _load_expected_list(config_path: pathlib.Path, field_name: str, ros_distro: str) -> list[str]:
     data = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    removed_map = data.get("expectedRemoved", {})
-    if not isinstance(removed_map, dict):
-        raise InventoryError(f"Baseline config '{config_path}' expectedRemoved must be an object.")
-    entries = removed_map.get(ros_distro, [])
+    mapping = data.get(field_name, {})
+    if not isinstance(mapping, dict):
+        raise InventoryError(f"Baseline config '{config_path}' {field_name} must be an object.")
+    entries = mapping.get(ros_distro, [])
     if not isinstance(entries, list) or not all(isinstance(item, str) and item for item in entries):
-        raise InventoryError(f"Baseline config '{config_path}' expectedRemoved.{ros_distro} must be a list of strings.")
+        raise InventoryError(f"Baseline config '{config_path}' {field_name}.{ros_distro} must be a list of strings.")
     return entries
 
 
@@ -118,6 +127,7 @@ def validate_inventory(
     expected_sha256: str,
     ros_distro: str,
     expected_removed: list[str] | tuple[str, ...] = (),
+    expected_added: list[str] | tuple[str, ...] = (),
 ) -> dict[str, object]:
     if ros_distro not in FORBIDDEN_PREFIXES:
         raise InventoryError(f"Unsupported ROS distro: {ros_distro}")
@@ -149,6 +159,13 @@ def validate_inventory(
         raise InventoryError(f"Cannot snapshot expected ZIP '{expected_zip}': {error}") from error
 
     removed_lookup = {normalize_relative(item).lower(): normalize_relative(item) for item in expected_removed}
+    added_lookup = {normalize_relative(item).lower(): normalize_relative(item) for item in expected_added}
+    overlap = sorted(removed_lookup[key] for key in removed_lookup if key in added_lookup)
+    if overlap:
+        raise InventoryError(
+            f"Baseline config lists paths in both expectedRemoved and expectedAdded: {', '.join(overlap)}",
+            report,
+        )
     stale_removed = sorted(removed_lookup[key] for key in removed_lookup if key not in expected)
     if stale_removed:
         report["staleExpectedRemoved"] = stale_removed
@@ -156,7 +173,15 @@ def validate_inventory(
             f"Baseline config lists expectedRemoved entries absent from expected ZIP: {', '.join(stale_removed)}",
             report,
         )
+    stale_added = sorted(added_lookup[key] for key in added_lookup if key in expected)
+    if stale_added:
+        report["staleExpectedAdded"] = stale_added
+        raise InventoryError(
+            f"Baseline config lists expectedAdded entries already present in expected ZIP: {', '.join(stale_added)}",
+            report,
+        )
     effective_expected = {key: value for key, value in expected.items() if key not in removed_lookup}
+    effective_expected.update(added_lookup)
 
     actual = inventory_from_asset(asset_dir)
     missing = sorted(expected_key for expected_key in effective_expected if expected_key not in actual)
@@ -167,6 +192,7 @@ def validate_inventory(
         "expectedNativeDllCount": len(effective_expected),
         "baselineNativeDllCount": len(expected),
         "expectedRemoved": sorted(expected[key] for key in removed_lookup),
+        "expectedAdded": sorted(added_lookup.values()),
         "actualNativeDllCount": len(actual),
         "missing": [effective_expected[key] for key in missing],
         "unexpected": [actual[key] for key in unexpected],
@@ -192,7 +218,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--expected-removed-config",
         type=pathlib.Path,
-        help="Optional baseline JSON whose expectedRemoved.<ros-distro> lists exact DLL paths intentionally removed.",
+        help="Optional baseline JSON whose expectedRemoved/expectedAdded.<ros-distro> lists exact DLL path deltas.",
     )
     parser.add_argument("--ros-distro", choices=tuple(FORBIDDEN_PREFIXES), required=True)
     parser.add_argument("--report", type=pathlib.Path, required=True)
@@ -215,12 +241,18 @@ def main(argv: list[str] | None = None) -> int:
                 if args.expected_removed_config is not None
                 else ()
             )
+            expected_added = (
+                load_expected_added(args.expected_removed_config.resolve(), args.ros_distro)
+                if args.expected_removed_config is not None
+                else ()
+            )
             report = validate_inventory(
                 asset_dir=args.asset_dir.resolve(),
                 expected_zip=args.expected_zip.resolve(),
                 expected_sha256=args.expected_sha256,
                 ros_distro=args.ros_distro,
                 expected_removed=expected_removed,
+                expected_added=expected_added,
             )
     except InventoryError as error:
         report = error.report or {
