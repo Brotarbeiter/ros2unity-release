@@ -50,14 +50,15 @@ def _mini_matrix() -> list[dict[str, object]]:
 class ReleaseVerificationTests(unittest.TestCase):
     def test_matrix_counts_and_uniqueness(self) -> None:
         items = vl.load_matrix()
-        self.assertEqual(len(items), 57)
+        self.assertEqual(len(items), 64)
         by_kind: dict[str, int] = {}
         for item in items:
             by_kind[str(item["kind"])] = by_kind.get(str(item["kind"]), 0) + 1
         self.assertEqual(by_kind["player_smoke"], 18)
         self.assertEqual(by_kind["f12_domain_reload"], 3)
-        self.assertEqual(by_kind["unity_actions"], 3)
-        self.assertEqual(by_kind["rclpy_action_interop"], 3)
+        self.assertEqual(by_kind["unity_actions"], 7)
+        self.assertEqual(by_kind["rclpy_action_interop"], 4)
+        self.assertEqual(by_kind["player_rclpy_action_interop"], 2)
         self.assertEqual(by_kind["unity_host_editmode"], 3)
         self.assertEqual(by_kind["unity_host_playmode"], 3)
         self.assertEqual(by_kind["unity_host_player"], 6)
@@ -410,6 +411,7 @@ class ReleaseVerificationTests(unittest.TestCase):
                 "R2FU.ReleaseFeatures.EditMode.asmdef",
                 "ReleaseActionWakeEditModeTests.cs",
                 "ReleaseActionPlayerProbe.cs",
+                "ReleaseActionPlayerProbe.Interop.cs",
                 "ReleaseActionPlayerBuilder.cs",
             ):
                 (probe_dir / name).write_text("// stub\n", encoding="utf-8")

@@ -20,6 +20,7 @@ WORKSPACE_ROOT = SCRIPTS_ROOT.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from _verification_action_interop import run_player_rclpy_action_interop  # noqa: E402
 from _verification_env import RunnerOverlapWatcher, detect_actual_unity_version  # noqa: E402
 from _verification_features import run_rclpy_action_interop, run_unity_actions_item  # noqa: E402
 from _verification_ledger import (  # noqa: E402
@@ -179,11 +180,20 @@ def _dispatch_item(
             item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha, test_source_commit=test_commit,
             unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir,
             attempt_num=attempt_num, attempt_log=attempt_log,
+            ros2_windows_root=args.ros2_windows_root, wsl2_distro=args.wsl2_distro, zenoh_port=args.zenoh_port,
         )
     if kind == "rclpy_action_interop":
         return run_rclpy_action_interop(
             item, r2fu_root=args.r2fu_root, zip_path=zip_path, scratch_root=args.scratch_root,
             attempt_dir=attempt_dir, attempt_num=attempt_num, attempt_log=attempt_log,
+            wsl2_distro=args.wsl2_distro,
+        )
+    if kind == "player_rclpy_action_interop":
+        assert editor is not None
+        return run_player_rclpy_action_interop(
+            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha, test_source_commit=test_commit,
+            unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir,
+            attempt_num=attempt_num, attempt_log=attempt_log, wsl2_distro=args.wsl2_distro,
         )
     raise ValueError(f"Unsupported matrix item kind: {kind}")
 

@@ -385,6 +385,7 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
                 "R2FU.ReleaseFeatures.EditMode.asmdef",
                 "ReleaseActionWakeEditModeTests.cs",
                 "ReleaseActionPlayerProbe.cs",
+                "ReleaseActionPlayerProbe.Interop.cs",
                 "ReleaseActionPlayerBuilder.cs",
             ):
                 (probe_dir / name).write_text("// stub\n", encoding="utf-8")

@@ -18,6 +18,14 @@ import zipfile
 SCRIPTS_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_ROOT / "validate") not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT / "validate"))
+from _verification_action_interop import launch_zenoh_router_with_env  # noqa: E402
+from _verification_wsl_actions import (  # noqa: E402
+    EXPECTED_SELF_MARKERS,
+    cleanup_probe_sources,
+    copy_probe_sources,
+    run_rclpy_action_interop_linux,
+    run_unity_actions_linux,
+)
 from _verification_env import (  # noqa: E402
     apply_env_overrides,
     popen_session_kwargs,
@@ -37,6 +45,7 @@ EXPECTED_ACTIONS_EDITMODE_TESTS = (
 from _verification_unity import (  # noqa: E402
     ENV_SCRIPT_NAMES,
     ensure_prepared_host,
+    prepare_zenoh_port_override,
     run_cmd,
     wait_for_idle_toolchain,
 )
@@ -54,9 +63,19 @@ def run_unity_actions_item(
     attempt_dir: pathlib.Path,
     attempt_num: int,
     attempt_log: pathlib.Path,
+    ros2_windows_root: pathlib.Path | None = None,
+    wsl2_distro: str = "Ubuntu",
+    zenoh_port: int | None = None,
 ) -> tuple[int, list[str], dict[str, object]]:
     r2fu_root, zip_path, unity_editor = r2fu_root.resolve(), zip_path.resolve(), unity_editor.resolve()
     scratch_root, attempt_dir, attempt_log = scratch_root.resolve(), attempt_dir.resolve(), attempt_log.resolve()
+    if str(item.get("platform")) == "ubuntu_wsl2_x86_64":
+        return run_unity_actions_linux(
+            item, r2fu_root=r2fu_root, zip_path=zip_path, zip_sha256=zip_sha256,
+            test_source_commit=test_source_commit, unity_editor=unity_editor,
+            scratch_root=scratch_root, attempt_dir=attempt_dir, attempt_num=attempt_num,
+            wsl2_distro=wsl2_distro,
+        )
     distro = str(item["distro"])
     expected_rmw = str(item.get("rmw") or "rmw_fastrtps_cpp")
     rmw_env, unset_env = rmw_env_override(expected_rmw)
@@ -74,15 +93,27 @@ def run_unity_actions_item(
     copied: list[pathlib.Path] = []
     temp_test_dir = host_dir / "Assets" / "Tests" / "ReleaseFeatures"
     temp_test_dir.mkdir(parents=True, exist_ok=True)
+    router_proc: subprocess.Popen[str] | None = None
+    extra_meta: dict[str, object] = {}
     try:
         for name in ("R2FU.ReleaseFeatures.EditMode.asmdef", "ReleaseActionWakeEditModeTests.cs"):
             dst = temp_test_dir / name
             shutil.copy2(probe_dir / name, dst)
             copied.append(dst)
-        for name, sub in (("ReleaseActionPlayerProbe.cs", "Probe"), ("ReleaseActionPlayerBuilder.cs", "Editor")):
-            dst = host_dir / "Assets" / sub / name
-            shutil.copy2(probe_dir / name, dst)
-            copied.append(dst)
+        copied.extend(copy_probe_sources(probe_dir, host_dir))
+        if expected_rmw == "rmw_zenoh_cpp":
+            if ros2_windows_root is None:
+                return 2, [], {"error": "ros2_windows_root is required for rmw_zenoh_cpp"}
+            z_env, port_mode = prepare_zenoh_port_override(zip_path, scratch_root / "zcfg", zenoh_port)
+            rmw_env.update(z_env)
+            extra_meta["zenohPort"] = port_mode
+            router_proc = launch_zenoh_router_with_env(
+                distro=distro, ros2_windows_root=ros2_windows_root,
+                router_log=attempt_dir / "zenoh-router.log", extra_env=rmw_env, unset_env=unset_env,
+            )
+            time.sleep(1.0)
+            if router_proc.poll() is not None:
+                return 1, [], {**extra_meta, "error": f"Zenoh router exited early ({router_proc.returncode})"}
         wait_for_idle_toolchain()
         xml_path = attempt_dir / "EditMode-Actions.xml"
         em_log = attempt_dir / "EditMode-Actions.log"
@@ -98,7 +129,7 @@ def run_unity_actions_item(
         if em_log.is_file():
             rmw_ok, seen, rmw_err = verify_rmw_in_log_text(em_log.read_text(encoding="utf-8", errors="ignore"), expected_rmw, label=em_log.name)
             if not rmw_ok:
-                return (rc if rc != 0 else 2), em_cmd, {"counts": counts, "observedRmw": seen, "error": rmw_err}
+                return (rc if rc != 0 else 2), em_cmd, {**extra_meta, "counts": counts, "observedRmw": seen, "error": rmw_err}
         if (
             rc != 0
             or counts.get("failed") != 0
@@ -107,24 +138,20 @@ def run_unity_actions_item(
             or counts.get("passed") != len(EXPECTED_ACTIONS_EDITMODE_TESTS)
             or missing_tests
         ):
-            return (rc if rc != 0 else 1), em_cmd, {"counts": counts, "passedTests": passed_names, "missingTests": missing_tests}
-        markers_expected = (
-            "RV_ACTION_SYNC_PASS", "RV_ACTION_ASYNC_PASS", "RV_ACTION_CANCEL_PASS",
-            "RV_ARRAY_WSTRING_PASS", "RV_PLAYER_PROBE_ALL_PASS",
-        )
+            return (rc if rc != 0 else 1), em_cmd, {**extra_meta, "counts": counts, "passedTests": passed_names, "missingTests": missing_tests}
         player_meta: dict[str, object] = {}
         for backend in ("mono", "il2cpp"):
             wait_for_idle_toolchain()
-            out_exe = scratch_root / "ap" / distro / backend / f"a{attempt_num}" / "Probe.exe"
+            out_exe = scratch_root / "ap" / distro / expected_rmw / backend / f"a{attempt_num}" / "Probe.exe"
             b_cmd = [
                 str(unity_editor), "-batchmode", "-nographics", "-projectPath", str(host_dir),
                 "-executeMethod", "ReleaseActionPlayerBuilder.Build",
-                "-rvBuildPath", str(out_exe), "-rvBackend", backend,
+                "-rvBuildPath", str(out_exe), "-rvTarget", "windows", "-rvBackend", backend,
                 "-logFile", str(attempt_dir / f"build-{backend}.log"),
             ]
             brc = run_cmd(b_cmd, attempt_dir / f"build-{backend}-driver.log", cwd=host_dir, env=rmw_env, unset_env=unset_env, timeout_seconds=1800)
             if brc != 0 or not out_exe.is_file():
-                return (brc if brc != 0 else 1), b_cmd, {"counts": counts, "failedBackend": backend}
+                return (brc if brc != 0 else 1), b_cmd, {**extra_meta, "counts": counts, "failedBackend": backend}
             r_log = attempt_dir / f"run-{backend}.log"
             rrc = run_cmd(
                 [str(out_exe), "-batchmode", "-nographics", "-logFile", str(r_log)],
@@ -133,24 +160,23 @@ def run_unity_actions_item(
             )
             txt = r_log.read_text(encoding="utf-8", errors="ignore") if r_log.is_file() else ""
             rmw_ok, seen, rmw_err = verify_rmw_in_log_text(txt, expected_rmw, label=r_log.name)
-            found = {m: (m in txt) for m in markers_expected}
+            found = {m: (m in txt) for m in EXPECTED_SELF_MARKERS}
             player_meta[backend] = {"exitCode": rrc, "markers": found, "observedRmw": seen}
             if not rmw_ok:
                 player_meta[backend]["error"] = rmw_err
-                return (rrc if rrc != 0 else 2), b_cmd, {"counts": counts, "players": player_meta}
+                return (rrc if rrc != 0 else 2), b_cmd, {**extra_meta, "counts": counts, "players": player_meta}
             if rrc != 0 or not all(found.values()):
-                return (rrc if rrc != 0 else 1), b_cmd, {"counts": counts, "players": player_meta}
-        return 0, em_cmd, {"counts": counts, "players": player_meta}
+                return (rrc if rrc != 0 else 1), b_cmd, {**extra_meta, "counts": counts, "players": player_meta}
+        return 0, em_cmd, {**extra_meta, "counts": counts, "players": player_meta}
     finally:
+        if router_proc is not None and router_proc.poll() is None:
+            terminate_process_tree(router_proc)
         if temp_test_dir.exists():
             shutil.rmtree(temp_test_dir, ignore_errors=True)
         meta_dir = temp_test_dir.with_suffix(".meta")
         if meta_dir.exists():
             meta_dir.unlink()
-        for path in copied:
-            for target in (path, path.with_name(path.name + ".meta")):
-                if target.exists():
-                    target.unlink()
+        cleanup_probe_sources(copied)
 
 
 def run_rclpy_action_interop(
@@ -162,9 +188,16 @@ def run_rclpy_action_interop(
     attempt_dir: pathlib.Path,
     attempt_num: int,
     attempt_log: pathlib.Path,
+    wsl2_distro: str = "Ubuntu",
 ) -> tuple[int, list[str], dict[str, object]]:
     r2fu_root, zip_path = r2fu_root.resolve(), zip_path.resolve()
     scratch_root, attempt_dir, attempt_log = scratch_root.resolve(), attempt_dir.resolve(), attempt_log.resolve()
+    if str(item.get("platform")) == "ubuntu_wsl2_x86_64":
+        return run_rclpy_action_interop_linux(
+            item, r2fu_root=r2fu_root, zip_path=zip_path, scratch_root=scratch_root,
+            attempt_dir=attempt_dir, attempt_num=attempt_num, attempt_log=attempt_log,
+            wsl2_distro=wsl2_distro,
+        )
     distro = str(item["distro"])
     expected_rmw = str(item.get("rmw") or "rmw_fastrtps_cpp")
     rmw_env, unset_env = rmw_env_override(expected_rmw)
