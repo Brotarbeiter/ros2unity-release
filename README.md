@@ -114,23 +114,39 @@ Keep the canonical checkouts untouched during long builds:
 
 ### 4. Sequential Verification
 
-Run Unity and ROS validations **sequentially** (never overlap host tests, domain reload checks, or Player smoke runs, as they share ROS discovery and the Unity licensing client). Always pass `--unity-editor` explicitly, record the exact Editor version in evidence, and keep `--scratch-root` inside the workspace/snapshot root (for example `.build\smoke\...`).
+The single source of truth for required release verification checks is
+`Scripts\validate\release_verification_matrix.json`, executed sequentially by
+`Scripts\validate\run_release_verification.py` (never overlap Unity and ROS runs,
+as they share ROS discovery and the Unity licensing client). Pass the release
+tag, artifact root, `ros2-for-unity` checkout, and both Unity Editor paths
+explicitly, and keep `--scratch-root` inside the workspace/snapshot root:
 
-- **Digest, metadata, and packaging**: Verify each `.sha256.txt` sidecar matches its ZIP's SHA-256 digest. Verify `.manifest.json` and embedded ZIP metadata files agree on `<release-tag>`, `<ros2cs-sha>`, `<r2fu-sha>`, and `ros2cs.repos` (matching both remote tags). Confirm license files and `StreamingAssets` resource indexes are present and no `ros2cs_abi_test_interfaces` files are packaged. Both `rebuild_r2fu_windows_zip.py` (`package_r2fu_windows_zip.py --check-native-loads`) and `publish_r2fu_windows_release.py` also extract `Plugins/Windows/x86_64/*.dll` and load every `*_native.dll` in an isolated Windows process; any single load failure blocks packaging and publication. For each Windows typesupport kit, confirm its `runtimeZip.sha256`, `ros2csCommon`, `kit-manifest.json`, and license files match its paired runtime ZIP (the publisher re-verifies all five kit gates before signing or upload).
-- **Native inventory diff**: Compare the three Windows ZIPs against the baseline in `Scripts\validate\native_inventory_baseline.json` (including any explicit `expectedRemoved` entries for intentionally dropped DLLs, such as unused `*_rosidl_generator_py.dll` files). For the Jazzy Ubuntu WSL2 ZIP (not tracked by the Windows baseline JSON), fetch the previous trusted Linux ZIP from the prior release, verify its SHA-256 digest, and compare its `.so` inventory separately. List any added or removed libraries and stop to review unexpected diffs.
-- **Windows OpenSSL pairing**: Confirm Humble packages a matched OpenSSL 1.1 pair and Jazzy/Lyrical each package a matched OpenSSL 3 pair, with each pair coming from the same directory in the selected ROS 2 environment.
-- **Linux closure and ELF paths**: Run `ros2-for-unity`'s `docker/check_native_closure.sh` against the extracted Linux plugin directory, and inspect with `readelf -d` to ensure neither `RPATH` nor `RUNPATH` contains a standalone `.` component.
-- **Unity verification** (primarily verified on Unity 6000.3 with Linux Build Support):
-  - **Explicit artifact binding**: Pass the versioned ZIP path explicitly to every Unity run (`-ReleaseZip` for `prepare_host.ps1`, `--artifact-zip` for `smoke_r2fu_windows_player.py`) rather than relying on unversioned default paths. For formal release verification, do not pass `-SourceCheckout` to `prepare_host.ps1` (it overwrites the ZIP's `Scripts` and `link.xml`). Bind Unity test evidence to the exact release artifact via the ZIP SHA-256 recorded in `test-input.json` and smoke summary JSONs, and take the `ros2cs` and `ros2-for-unity` commit SHAs from the verified `.manifest.json` and embedded ZIP metadata.
-  - `tests\UnityTestHost` on a Unity 6 Editor with Linux Build Support (6000.3 line) for all three Windows distros: EditMode, PlayMode, Mono Player, and IL2CPP Player, invoked via `run_host.cmd` with PowerShell engine and archive module versions recorded from `test-input.json`.
-  - Domain reload (F-12) with an external observer for all three Windows distros on Unity 6000.3.
-  - Windows Player smoke across all three distros (Mono and IL2CPP), plus Lyrical with Zenoh (`rmw_zenoh_cpp`) and a Zenoh router for both scripting backends.
-  - Jazzy Linux Player smoke built from Windows using the Unity 6 Editor with Linux Build Support (6000.3 line) and executed in WSL2 Ubuntu (Mono and IL2CPP); confirm logs contain no `UnsatisfiedLinkError` or `DllNotFoundException`.
-- **Evidence archive**: Copy logs and summaries into `<artifact-root>\evidence\` and write `INDEX.md` following the previous release's format, including any failure-recovery notes and any skipped checks with reasons.
+```powershell
+python .\Scripts\validate\run_release_verification.py `
+  --release-tag <release-tag> `
+  --artifact-root .\artifacts\ros2-for-unity\<release-tag> `
+  --r2fu-root .\src\ros2-for-unity `
+  --unity-windows-editor <unity-6000.0-exe> `
+  --unity-host-editor <unity-6000.3-exe> `
+  --previous-linux-zip <prev-jazzy-wsl2-zip> `
+  --scratch-root .\.build\rv
+```
+
+Key guarantees (see [Scripts/README.md](Scripts/README.md#release-verification-matrix) for CLI flags such as `--only`, `--resume`, `--check-only`, `--dry-run`, and `--skip`):
+
+- Every run writes an append-only ledger (`<artifact-root>\evidence\verification-ledger.json`) recording command, exit code, log path, ZIP SHA-256, Unity version, RMW, and test source commit. Prior failures are preserved when recovered.
+- `--resume` skips an item only when its latest state is `PASS` and both ZIP SHA-256 and test source commit match.
+- Missing items, failures, hash mismatches, or unexplained skips exit non-zero.
+- Test counts distinguish outer ctest results from inner NUnit `passed`, `skipped`, and `inconclusive` counts.
+- `UnityTestHost` runs without `-SourceCheckout`, binding checks to the exact packaged ZIP scripts, `link.xml`, and assemblies.
+- Scope limits:
+  - Domain reload (F-12) is covered on Fast DDS only; **Cyclone DDS domain reload is not covered**.
+  - The local `ros2-windows` installation and packaged ZIP libraries share the same ROS 2 build line, so external `echo` and `rclpy` checks prove **same-version interop only**.
+- Archive logs, summaries, and `verification-ledger.json` into `<artifact-root>\evidence\` and write `INDEX.md` following the previous release's format, including recovery notes and any justified skips.
 
 ### 5. Sign and Publish
 
-Proceed only after all builds and validations pass and both remote tags still resolve to `<ros2cs-sha>` and `<r2fu-sha>`. Run signing and publication from the `ros2unity-release` checkout at `<orchestration-sha>`:
+Proceed only after `run_release_verification.py --check-only` passes (zero missing, failed, mismatched, or unexplained-skip items) and both remote tags still resolve to `<ros2cs-sha>` and `<r2fu-sha>`. `publish_r2fu_windows_release.py` re-checks `<artifact-root>\evidence\verification-ledger.json` (or `--verification-results <path>`) both before writing the attestation and before uploading/publishing, alongside its existing OpenSSH signature, remote tag, native load, and kit gates. Run signing and publication from the `ros2unity-release` checkout at `<orchestration-sha>`:
 
 1. Generate and sign the release attestation using the local OpenSSH signer (see [OpenSSH/README.md](OpenSSH/README.md)):
 

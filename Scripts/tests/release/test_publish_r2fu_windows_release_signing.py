@@ -25,6 +25,7 @@ from _publish_release_test_helpers import (  # noqa: E402
     replace_archive_entry,
     rewrite_archive,
     write_all_artifacts,
+    write_passing_verification_ledger,
     write_release_artifact,
 )
 
@@ -101,6 +102,7 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                 release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
                 ros2_for_unity_sha=self.ros2_for_unity_sha,
             )
+            write_passing_verification_ledger(artifacts, release_tag=self.release_tag, include_jazzy_wsl2=True)
             attestation = root / "release attestation.json"
             args = [
                 "--artifact-root", str(artifacts), "--release-tag", self.release_tag,
@@ -279,6 +281,7 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                 module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
                 release_tag=self.release_tag, **source,
             )
+            write_passing_verification_ledger(artifact_root, release_tag=self.release_tag, include_jazzy_wsl2=True)
             attestation_path = root / "attestation.json"
             self.assertEqual(module.main([
                 "--include-jazzy-wsl2", "--release-tag", self.release_tag,

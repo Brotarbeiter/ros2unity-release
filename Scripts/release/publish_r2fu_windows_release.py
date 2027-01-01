@@ -28,11 +28,13 @@ import zipfile
 sys.path[:0] = [
     str(pathlib.Path(__file__).resolve().parents[1]),
     str(pathlib.Path(__file__).resolve().parents[1] / "package"),
+    str(pathlib.Path(__file__).resolve().parents[1] / "validate"),
 ]
 from r2fu_zip import (
     MAX_ARCHIVE_BYTES, checked_zip, file_blocks, member_blocks, read_metadata, require_streaming_asset_indexes,
 )
 from verify_r2fu_windows_native_loads import verify_native_dll_loads
+from _verification_ledger import DEFAULT_LEDGER_FILENAME, verify_ledger_for_release
 
 
 
@@ -345,6 +347,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--write-attestation", type=pathlib.Path, help="Write an unsigned build attestation on the trusted builder.")
     parser.add_argument("--attestation", type=pathlib.Path, help="Build attestation with a detached .sig file.")
     parser.add_argument("--allowed-signers", type=pathlib.Path, help="Trusted OpenSSH allowed-signers file.")
+    parser.add_argument(
+        "--verification-results",
+        type=pathlib.Path,
+        default=None,
+        help="Verification ledger JSON produced by run_release_verification.py "
+        f"(defaults to <artifact-root>/evidence/{DEFAULT_LEDGER_FILENAME}).",
+    )
     return parser.parse_args(argv)
 
 
@@ -372,6 +381,14 @@ def main(argv: list[str] | None = None) -> int:
         if signed is not None and signed.get("assets") != digests:
             raise RuntimeError("Snapshot asset digests do not match the signed attestation.")
         artifacts = validate_release_artifacts(snapshot, args.release_tag, lanes)
+        verification_path = args.verification_results or (args.artifact_root / "evidence" / DEFAULT_LEDGER_FILENAME)
+        verify_ledger_for_release(
+            ledger_path=verification_path,
+            artifact_root=snapshot,
+            release_tag=args.release_tag,
+            include_jazzy_wsl2=args.include_jazzy_wsl2,
+            asset_digests_by_name=digests,
+        )
         attestation = {
             "repository": args.repo,
             "releaseTag": args.release_tag,
