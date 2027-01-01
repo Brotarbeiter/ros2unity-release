@@ -205,44 +205,58 @@ class SmokeR2FUWindowsPlayerTests(unittest.TestCase):
         self.assertNotIn("CYCLONEDDS_URI", env)
         self.assertEqual(removed["CYCLONEDDS_URI"], "file:///stale.xml")
 
+    def test_sanitized_echo_env_removes_cyclonedds_uri_and_sets_rmw(self) -> None:
+        base = {"PATH": "C:/bin", "CYCLONEDDS_URI": "file:///stale.xml", "ROS_DOMAIN_ID": "7"}
+        env = MODULE.sanitized_echo_env(base, "rmw_cyclonedds_cpp")
+        self.assertNotIn("CYCLONEDDS_URI", env)
+        self.assertEqual(env["RMW_IMPLEMENTATION"], "rmw_cyclonedds_cpp")
+        self.assertEqual(env["ROS_DOMAIN_ID"], "7")
+        self.assertEqual(base["CYCLONEDDS_URI"], "file:///stale.xml")
+
     def test_assert_artifact_supports_rmw_cyclonedds(self) -> None:
+        idx_pkg = "ament_index/resource_index/packages/rmw_cyclonedds_cpp"
+        idx_ts = "ament_index/resource_index/rmw_typesupport/rmw_cyclonedds_cpp"
+        sa_share = "StreamingAssets/Ros2ForUnity/share/"
         with tempfile.TemporaryDirectory() as directory:
             for target, prefix, libs in (
                 ("windows", "Ros2ForUnity/Plugins/Windows/x86_64/", ("ddsc.dll", "rmw_cyclonedds_cpp.dll")),
                 ("linux", "Ros2ForUnity/Plugins/Linux/x86_64/", ("libddsc.so", "librmw_cyclonedds_cpp.so")),
             ):
+                # 1. Valid StreamingAssets layout passes.
                 good_zip = pathlib.Path(directory) / f"good-{target}.zip"
                 with zipfile.ZipFile(good_zip, "w") as archive:
                     for lib in libs:
                         archive.writestr(prefix + lib, b"")
-                    archive.writestr(
-                        "Ros2ForUnity/StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/packages/rmw_cyclonedds_cpp",
-                        "",
-                    )
-                    archive.writestr(
-                        "Ros2ForUnity/StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/rmw_typesupport/rmw_cyclonedds_cpp",
-                        "",
-                    )
+                    archive.writestr(sa_share + idx_pkg, "")
+                    archive.writestr(sa_share + idx_ts, "")
                 MODULE.assert_artifact_supports_rmw(good_zip, target, "rmw_cyclonedds_cpp")
 
-                missing_index_zip = pathlib.Path(directory) / f"noindex-{target}.zip"
-                with zipfile.ZipFile(missing_index_zip, "w") as archive:
+                # 2. StreamingAssets present without Cyclone index fails even if Plugins fallback has it.
+                split_zip = pathlib.Path(directory) / f"split-{target}.zip"
+                with zipfile.ZipFile(split_zip, "w") as archive:
                     for lib in libs:
                         archive.writestr(prefix + lib, b"")
-                with self.assertRaisesRegex(RuntimeError, "rmw_typesupport/rmw_cyclonedds_cpp"):
-                    MODULE.assert_artifact_supports_rmw(missing_index_zip, target, "rmw_cyclonedds_cpp")
+                    archive.writestr(sa_share + "ament_index/resource_index/rmw_typesupport/rmw_fastrtps_cpp", "")
+                    archive.writestr(prefix + "share/" + idx_pkg, "")
+                    archive.writestr(prefix + "share/" + idx_ts, "")
+                with self.assertRaisesRegex(RuntimeError, f"{sa_share}{idx_ts}"):
+                    MODULE.assert_artifact_supports_rmw(split_zip, target, "rmw_cyclonedds_cpp")
 
+                # 3. Fallback Plugins share passes only when StreamingAssets share is absent.
+                fallback_zip = pathlib.Path(directory) / f"fallback-{target}.zip"
+                with zipfile.ZipFile(fallback_zip, "w") as archive:
+                    for lib in libs:
+                        archive.writestr(prefix + lib, b"")
+                    archive.writestr(prefix + "share/" + idx_pkg, "")
+                    archive.writestr(prefix + "share/" + idx_ts, "")
+                MODULE.assert_artifact_supports_rmw(fallback_zip, target, "rmw_cyclonedds_cpp")
+
+                # 4. Missing ddsc fails.
                 missing_lib_zip = pathlib.Path(directory) / f"nolib-{target}.zip"
                 with zipfile.ZipFile(missing_lib_zip, "w") as archive:
                     archive.writestr(prefix + libs[1], b"")
-                    archive.writestr(
-                        "Ros2ForUnity/StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/packages/rmw_cyclonedds_cpp",
-                        "",
-                    )
-                    archive.writestr(
-                        "Ros2ForUnity/StreamingAssets/Ros2ForUnity/share/ament_index/resource_index/rmw_typesupport/rmw_cyclonedds_cpp",
-                        "",
-                    )
+                    archive.writestr(sa_share + idx_pkg, "")
+                    archive.writestr(sa_share + idx_ts, "")
                 with self.assertRaisesRegex(RuntimeError, libs[0]):
                     MODULE.assert_artifact_supports_rmw(missing_lib_zip, target, "rmw_cyclonedds_cpp")
 

@@ -66,6 +66,7 @@ from _smoke_editor_helpers import (  # noqa: E402
     prepare_project,
     require_dir,
     require_file,
+    sanitized_echo_env,
     sanitized_unity_env,
     unity_version,
     unity_version_key,
@@ -392,7 +393,7 @@ def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip
             topic,
             ros_echo_log,
             args.timeout_seconds,
-            env=env_with_rmw(os.environ.copy(), args.rmw_implementation),
+            env=sanitized_echo_env(os.environ, args.rmw_implementation),
         )
         summary["exitCodes"]["externalEcho"] = echo.returncode
         require_success_exit_code(echo.returncode, "External echo")
