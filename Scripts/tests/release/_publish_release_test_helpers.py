@@ -235,6 +235,46 @@ def rewrite_archive(zip_path: pathlib.Path, change) -> None:
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
+def write_passing_verification_ledger(
+    artifact_root: pathlib.Path,
+    *,
+    release_tag: str,
+    include_jazzy_wsl2: bool = False,
+    test_source_commit: str = "release:fixture|r2fu:fixture",
+) -> pathlib.Path:
+    """Write a complete passing verification ledger bound to the fixture archives."""
+    validate_dir = SCRIPTS_ROOT / "validate"
+    if str(validate_dir) not in sys.path:
+        sys.path.insert(0, str(validate_dir))
+    import _verification_ledger as vl
+
+    matrix_items = vl.load_matrix()
+    platforms = {"windows_x86_64", "ubuntu_wsl2_x86_64"} if include_jazzy_wsl2 else {"windows_x86_64"}
+    ledger = vl.empty_ledger(release_tag, vl.DEFAULT_MATRIX_PATH)
+    for item in matrix_items:
+        if item["platform"] not in platforms:
+            continue
+        zip_path = artifact_root / pathlib.PurePosixPath(str(item["zipRelativePath"]))
+        if not zip_path.is_file():
+            continue
+        vl.record_attempt(ledger, str(item["id"]), {
+            "status": "PASS",
+            "startedAt": "2027-01-01T00:00:00+00:00",
+            "finishedAt": "2027-01-01T00:00:01+00:00",
+            "command": ["fixture"],
+            "exitCode": 0,
+            "logPath": None,
+            "zipSha256": vl.sha256_file(zip_path),
+            "itemDefinitionSha256": vl.item_definition_sha256(item),
+            "unityVersion": item["unityVersion"],
+            "rmw": item["rmw"],
+            "testSourceCommit": test_source_commit,
+        })
+    out_path = artifact_root / "evidence" / vl.DEFAULT_LEDGER_FILENAME
+    vl.save_ledger(out_path, ledger)
+    return out_path
+
+
 def write_all_artifacts(
     module, artifact_root: pathlib.Path, *, release_tag: str, ros2cs_sha: str, ros2_for_unity_sha: str
 ) -> None:
@@ -247,3 +287,4 @@ def write_all_artifacts(
             ros2cs_sha=ros2cs_sha,
             ros2_for_unity_sha=ros2_for_unity_sha,
         )
+    write_passing_verification_ledger(artifact_root, release_tag=release_tag)

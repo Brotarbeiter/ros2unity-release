@@ -144,7 +144,7 @@ $releaseArgs = @(
     "--include-jazzy-wsl2",
     "--artifact-root", ".\artifacts\ros2-for-unity\candidates\v1.1.0"
 )
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --write-attestation .\OpenSSH\release-attestation.json
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --expected-test-source-commit "release:<orchestration-sha>|r2fu:<r2fu-sha>" --write-attestation .\OpenSSH\release-attestation.json
 pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
 $trustArgs = @(
     "--attestation", ".\OpenSSH\release-attestation.json",
@@ -158,7 +158,10 @@ Provision the allowed-signers file separately when using a different publisher.
 Keep it outside the staging tree in a location writable by release administrators.
 
 The publisher copies the assets into a temporary directory in its private
-home and verifies every digest, embedded metadata and source identity.
+home and verifies every digest, embedded metadata and source identity, and
+requires a passing verification ledger (`<artifact-root>\evidence\verification-ledger.json`
+or `--verification-results <path>`) covering `Scripts\validate\release_verification_matrix.json`
+both before writing the attestation and before uploading.
 It checks that the remote tag points at the attested R2FU commit and
 requires the tag to exist before uploading. It refuses existing releases,
 including drafts. The publisher starts a new GitHub release as a draft and
@@ -317,6 +320,40 @@ and on dependencies that resolve into `/opt` or the WSL work root. The build
 shell has ROS sourced, so a plain `ldd` there would hide missing libraries. The
 R2FU checkout must include that script (`ros2-for-unity` `main` from
 `1809510`).
+
+## Release Verification Matrix
+
+The single source of truth for release verification is
+`Scripts\validate\release_verification_matrix.json`, executed sequentially by
+`Scripts\validate\run_release_verification.py`:
+
+```powershell
+python .\Scripts\validate\run_release_verification.py `
+  --release-tag <release-tag> `
+  --artifact-root .\artifacts\ros2-for-unity\<release-tag> `
+  --r2fu-root .\src\ros2-for-unity `
+  --unity-windows-editor <unity-6000.0-exe> `
+  --unity-host-editor <unity-6000.3-exe> `
+  --previous-linux-zip <prev-jazzy-wsl2-zip> `
+  --previous-linux-zip-sha256 <prev-jazzy-wsl2-sha256> `
+  --scratch-root .\.build\rv
+```
+
+Useful options:
+
+- `--dry-run`: print the resolved sequential plan without running checks.
+- `--check-only`: fail non-zero if any matrix item is missing, failed, mismatched on ZIP SHA-256, or skipped without a reason.
+- `--only <id>`: run selected matrix item(s) (repeatable or comma-separated); combine with `--no-check-after` when backfilling a subset.
+- `--resume`: skip an item only when its latest state is `PASS` with matching `zipSha256`, `testSourceCommit`, and `itemDefinitionSha256`.
+- `--skip <id>:<reason>`: record an explicit skip with a mandatory non-empty reason.
+- `--zenoh-port <port>`: override Zenoh router/session port (otherwise the runner uses `7447` when bindable and falls back to a free loopback port via temporary JSON5 configs when Windows reserves `7447`).
+
+Prior failure attempts are preserved in `verification-ledger.json` alongside recovery notes. Inner NUnit `passed`, `skipped`, and `inconclusive` counts are recorded separately from outer ctest results.
+
+Known coverage boundaries:
+
+- Domain reload (F-12) is covered on Fast DDS only; Cyclone DDS domain reload is not covered.
+- `ros2-windows` and the packaged ZIP libraries share the same ROS 2 build line; external `echo` and `rclpy` checks prove same-version interop only.
 
 ## Unity Player Smoke
 

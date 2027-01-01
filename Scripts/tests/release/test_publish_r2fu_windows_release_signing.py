@@ -25,6 +25,7 @@ from _publish_release_test_helpers import (  # noqa: E402
     replace_archive_entry,
     rewrite_archive,
     write_all_artifacts,
+    write_passing_verification_ledger,
     write_release_artifact,
 )
 
@@ -71,7 +72,9 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
         attestation = root / "release.json"
         args = ["--artifact-root", str(artifacts), "--release-tag", self.release_tag, "--repo", "owner/repo"]
         with mock.patch.object(module.subprocess, "run", side_effect=AssertionError("Expected local attestation")):
-            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+            self.assertEqual(module.main([
+                *args, "--expected-test-source-commit", "release:fixture|r2fu:fixture", "--write-attestation", str(attestation)
+            ]), 0)
 
         key = root / "builder"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
@@ -101,12 +104,15 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                 release_tag=self.release_tag, ros2cs_sha=self.ros2cs_sha,
                 ros2_for_unity_sha=self.ros2_for_unity_sha,
             )
+            write_passing_verification_ledger(artifacts, release_tag=self.release_tag, include_jazzy_wsl2=True)
             attestation = root / "release attestation.json"
             args = [
                 "--artifact-root", str(artifacts), "--release-tag", self.release_tag,
                 "--repo", "owner/repo", "--include-jazzy-wsl2",
             ]
-            self.assertEqual(module.main([*args, "--write-attestation", str(attestation)]), 0)
+            self.assertEqual(module.main([
+                *args, "--expected-test-source-commit", "release:fixture|r2fu:fixture", "--write-attestation", str(attestation)
+            ]), 0)
 
             launcher = root / "run signer.ps1"
             launcher.write_text(
@@ -279,10 +285,13 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                 module, artifact_root, ros_distro="jazzy", platform="ubuntu_wsl2_x86_64",
                 release_tag=self.release_tag, **source,
             )
+            write_passing_verification_ledger(artifact_root, release_tag=self.release_tag, include_jazzy_wsl2=True)
             attestation_path = root / "attestation.json"
             self.assertEqual(module.main([
                 "--include-jazzy-wsl2", "--release-tag", self.release_tag,
-                "--artifact-root", str(artifact_root), "--write-attestation", str(attestation_path),
+                "--artifact-root", str(artifact_root),
+                "--expected-test-source-commit", "release:fixture|r2fu:fixture",
+                "--write-attestation", str(attestation_path),
             ]), 0)
             digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]
             all_paths = [path for path in artifact_root.glob("*/*/*") if path.is_file()]
@@ -333,6 +342,7 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                 module.main([
                     "--artifact-root", str(artifacts),
                     "--release-tag", self.release_tag,
+                    "--expected-test-source-commit", "release:fixture|r2fu:fixture",
                     "--write-attestation", str(attestation),
                 ])
             self.assertEqual(attestation.read_text(encoding="utf-8"), "do not overwrite\n")
@@ -353,6 +363,7 @@ class PublishR2FUWindowsReleaseSigningTests(unittest.TestCase):
                     "--artifact-root", str(artifacts),
                     "--release-tag", self.release_tag,
                     "--repo", "owner/repo",
+                    "--expected-test-source-commit", "release:fixture|r2fu:fixture",
                     "--write-attestation", str(attestation),
                 ]), 0)
                 key = root / "builder"

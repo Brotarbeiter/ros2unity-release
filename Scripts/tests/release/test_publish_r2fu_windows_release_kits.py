@@ -22,6 +22,7 @@ from _publish_release_test_helpers import (  # noqa: E402
     load_module,
     typesupport_kit,
     write_all_artifacts,
+    write_passing_verification_ledger,
     write_release_artifact,
     write_typesupport_kit,
 )
@@ -234,10 +235,12 @@ class PublishR2FUWindowsReleaseKitTests(unittest.TestCase):
                 extra_files=extra,
             )
             self.assertGreater(manifest_path.stat().st_size, module.MAX_SIDECAR_BYTES)
+            write_passing_verification_ledger(artifact_root, release_tag=self.release_tag)
             attestation_path = root / "attestation.json"
             self.assertEqual(module.main([
                 "--release-tag", self.release_tag,
                 "--artifact-root", str(artifact_root),
+                "--expected-test-source-commit", "release:fixture|r2fu:fixture",
                 "--write-attestation", str(attestation_path),
             ]), 0)
             digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]
