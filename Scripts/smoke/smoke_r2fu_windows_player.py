@@ -57,6 +57,7 @@ from _smoke_editor_helpers import (  # noqa: E402
     SANITIZED_ROS_ENV_KEYS,
     WORKSPACE_ROOT,
     artifact_r2fu_commit,
+    assert_artifact_supports_rmw,
     editor_version,
     ensure_under,
     env_with_rmw,
@@ -65,6 +66,7 @@ from _smoke_editor_helpers import (  # noqa: E402
     prepare_project,
     require_dir,
     require_file,
+    sanitized_echo_env,
     sanitized_unity_env,
     unity_version,
     unity_version_key,
@@ -136,7 +138,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--rmw-implementation",
         default=None,
-        help="RMW to select for the player and external echo (e.g. rmw_zenoh_cpp). "
+        help="RMW to select for the player and external echo (e.g. rmw_cyclonedds_cpp, rmw_zenoh_cpp). "
         "Unset keeps the artifact default (FastRTPS).",
     )
     parser.add_argument(
@@ -200,6 +202,7 @@ def main() -> int:
 
 
 def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip_sha256: str) -> int:
+    assert_artifact_supports_rmw(artifact_zip, args.target, args.rmw_implementation)
     unity_editor = (
         require_file(args.unity_editor, "Unity Editor")
         if args.unity_editor
@@ -390,7 +393,7 @@ def run_smoke(args: argparse.Namespace, artifact_zip: Path, input_zip: Path, zip
             topic,
             ros_echo_log,
             args.timeout_seconds,
-            env=env_with_rmw(os.environ.copy(), args.rmw_implementation),
+            env=sanitized_echo_env(os.environ, args.rmw_implementation),
         )
         summary["exitCodes"]["externalEcho"] = echo.returncode
         require_success_exit_code(echo.returncode, "External echo")

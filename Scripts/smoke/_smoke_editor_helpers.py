@@ -32,6 +32,7 @@ SANITIZED_ROS_ENV_KEYS = (
     "AMENT_PREFIX_PATH",
     "COLCON_PREFIX_PATH",
     "PYTHONPATH",
+    "CYCLONEDDS_URI",
 )
 
 
@@ -151,6 +152,43 @@ def sanitized_unity_env() -> tuple[dict[str, str], dict[str, str | None]]:
     for key in SANITIZED_ROS_ENV_KEYS:
         removed[key] = env.pop(key, None)
     return env, removed
+
+
+def assert_artifact_supports_rmw(artifact_zip: Path, target: str, rmw_implementation: str | None) -> None:
+    if rmw_implementation != "rmw_cyclonedds_cpp":
+        return
+    if target == "linux":
+        plugin_prefix = "Ros2ForUnity/Plugins/Linux/x86_64/"
+        required_libs = (f"{plugin_prefix}libddsc.so", f"{plugin_prefix}librmw_cyclonedds_cpp.so")
+    else:
+        plugin_prefix = "Ros2ForUnity/Plugins/Windows/x86_64/"
+        required_libs = (f"{plugin_prefix}ddsc.dll", f"{plugin_prefix}rmw_cyclonedds_cpp.dll")
+    index_suffixes = (
+        "ament_index/resource_index/packages/rmw_cyclonedds_cpp",
+        "ament_index/resource_index/rmw_typesupport/rmw_cyclonedds_cpp",
+    )
+    with checked_zip(artifact_zip) as (_archive, members):
+        names = set(members)
+    missing = [name for name in required_libs if name not in names]
+    # Match ROS2ForUnity.SetStandalonePrefixPath(): StreamingAssets/Ros2ForUnity/share
+    # wins whenever present; Plugins/<OS>/x86_64/share is only used as a fallback.
+    streaming_share = "StreamingAssets/Ros2ForUnity/share/"
+    plugin_share = f"{plugin_prefix}share/"
+    selected_share = streaming_share if any(name.startswith(streaming_share) for name in names) else plugin_share
+    for suffix in index_suffixes:
+        expected = f"{selected_share}{suffix}"
+        if expected not in names:
+            missing.append(expected)
+    if missing:
+        raise RuntimeError(
+            f"Artifact {artifact_zip} is missing required rmw_cyclonedds_cpp entries: {', '.join(missing)}"
+        )
+
+
+def sanitized_echo_env(base_env: dict[str, str], rmw: str | None) -> dict[str, str]:
+    env = dict(base_env)
+    env.pop("CYCLONEDDS_URI", None)
+    return env_with_rmw(env, rmw)
 
 
 def env_with_rmw(env: dict[str, str], rmw: str | None) -> dict[str, str]:
