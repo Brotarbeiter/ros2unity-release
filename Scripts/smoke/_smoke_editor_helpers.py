@@ -32,6 +32,7 @@ SANITIZED_ROS_ENV_KEYS = (
     "AMENT_PREFIX_PATH",
     "COLCON_PREFIX_PATH",
     "PYTHONPATH",
+    "CYCLONEDDS_URI",
 )
 
 
@@ -151,6 +152,33 @@ def sanitized_unity_env() -> tuple[dict[str, str], dict[str, str | None]]:
     for key in SANITIZED_ROS_ENV_KEYS:
         removed[key] = env.pop(key, None)
     return env, removed
+
+
+def assert_artifact_supports_rmw(artifact_zip: Path, target: str, rmw_implementation: str | None) -> None:
+    if rmw_implementation != "rmw_cyclonedds_cpp":
+        return
+    if target == "linux":
+        plugin_prefix = "Ros2ForUnity/Plugins/Linux/x86_64/"
+        required_libs = (f"{plugin_prefix}libddsc.so", f"{plugin_prefix}librmw_cyclonedds_cpp.so")
+    else:
+        plugin_prefix = "Ros2ForUnity/Plugins/Windows/x86_64/"
+        required_libs = (f"{plugin_prefix}ddsc.dll", f"{plugin_prefix}rmw_cyclonedds_cpp.dll")
+    index_suffixes = (
+        "share/ament_index/resource_index/packages/rmw_cyclonedds_cpp",
+        "share/ament_index/resource_index/rmw_typesupport/rmw_cyclonedds_cpp",
+    )
+    with checked_zip(artifact_zip) as (_archive, members):
+        names = set(members)
+    missing = [name for name in required_libs if name not in names]
+    for suffix in index_suffixes:
+        streaming = f"Ros2ForUnity/StreamingAssets/Ros2ForUnity/{suffix}"
+        plugin = f"{plugin_prefix}{suffix}"
+        if streaming not in names and plugin not in names:
+            missing.append(streaming)
+    if missing:
+        raise RuntimeError(
+            f"Artifact {artifact_zip} is missing required rmw_cyclonedds_cpp entries: {', '.join(missing)}"
+        )
 
 
 def env_with_rmw(env: dict[str, str], rmw: str | None) -> dict[str, str]:
