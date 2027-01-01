@@ -33,9 +33,11 @@ def run_unity_actions_item(
     r2fu_root: pathlib.Path,
     zip_path: pathlib.Path,
     zip_sha256: str,
+    test_source_commit: str,
     unity_editor: pathlib.Path,
     scratch_root: pathlib.Path,
     attempt_dir: pathlib.Path,
+    attempt_num: int,
     attempt_log: pathlib.Path,
 ) -> tuple[int, list[str], dict[str, object]]:
     distro = str(item["distro"])
@@ -45,7 +47,7 @@ def run_unity_actions_item(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     ensure_prepared_host(
         host_template=host_template, host_dir=host_dir, zip_path=zip_path,
-        zip_sha256=zip_sha256, log_path=attempt_dir / "prepare.log",
+        zip_sha256=zip_sha256, test_source_commit=test_source_commit, log_path=attempt_dir / "prepare.log",
     )
     copied: list[pathlib.Path] = []
     temp_test_dir = host_dir / "Assets" / "Tests" / "ReleaseFeatures"
@@ -83,7 +85,7 @@ def run_unity_actions_item(
         player_meta: dict[str, object] = {}
         for backend in ("mono", "il2cpp"):
             wait_for_idle_toolchain()
-            out_exe = scratch_root / "ap" / distro / backend / "Probe.exe"
+            out_exe = scratch_root / "ap" / distro / backend / f"a{attempt_num}" / "Probe.exe"
             b_cmd = [
                 str(unity_editor), "-batchmode", "-nographics", "-projectPath", str(host_dir),
                 "-executeMethod", "ReleaseActionPlayerBuilder.Build",

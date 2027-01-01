@@ -129,13 +129,14 @@ python .\Scripts\validate\run_release_verification.py `
   --unity-windows-editor <unity-6000.0-exe> `
   --unity-host-editor <unity-6000.3-exe> `
   --previous-linux-zip <prev-jazzy-wsl2-zip> `
+  --previous-linux-zip-sha256 <prev-jazzy-wsl2-sha256> `
   --scratch-root .\.build\rv
 ```
 
 Key guarantees (see [Scripts/README.md](Scripts/README.md#release-verification-matrix) for CLI flags such as `--only`, `--resume`, `--check-only`, `--dry-run`, and `--skip`):
 
 - Every run writes an append-only ledger (`<artifact-root>\evidence\verification-ledger.json`) recording command, exit code, log path, ZIP SHA-256, Unity version, RMW, and test source commit. Prior failures are preserved when recovered.
-- `--resume` skips an item only when its latest state is `PASS` and both ZIP SHA-256 and test source commit match.
+- `--resume` skips an item only when its latest state is `PASS` and ZIP SHA-256, test source commit, and matrix item definition SHA-256 all match.
 - Missing items, failures, hash mismatches, or unexplained skips exit non-zero.
 - Test counts distinguish outer ctest results from inner NUnit `passed`, `skipped`, and `inconclusive` counts.
 - `UnityTestHost` runs without `-SourceCheckout`, binding checks to the exact packaged ZIP scripts, `link.xml`, and assemblies.

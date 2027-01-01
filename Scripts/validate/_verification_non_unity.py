@@ -80,32 +80,36 @@ def _run_inventory_diff(
     zip_path: pathlib.Path,
     baseline_config: pathlib.Path,
     previous_linux_zip: pathlib.Path | None,
+    previous_linux_zip_sha256: str | None,
     log_path: pathlib.Path,
 ) -> dict[str, object]:
     distro = str(item["distro"])
     platform = str(item["platform"])
     if platform == "windows_x86_64":
         cfg = json.loads(baseline_config.read_text(encoding="utf-8-sig"))
-        baseline_tag = str(cfg["releaseTag"])
         baseline_zip = SCRIPTS_ROOT.parent / cfg["localDir"] / distro / platform / zip_path.name
         if not baseline_zip.is_file():
             raise RuntimeError(
                 f"Baseline ZIP missing for {distro}: '{baseline_zip}'. Restore via fetch_r2fu_inventory_baseline.py."
             )
+        expected_sha = str(cfg.get("sha256", {}).get(distro) or "").lower()
+        if len(expected_sha) != 64:
+            raise RuntimeError(f"Baseline config '{baseline_config}' is missing a valid SHA-256 for '{distro}'.")
         prefix = "Ros2ForUnity/Plugins/Windows/x86_64/"
-        cur = _extract_dll_zip_inventory(zip_path, prefix)
-        prev = _extract_dll_zip_inventory(baseline_zip, prefix)
-        expected_added = {f"Ros2ForUnity/{p}" for p in inv.load_expected_added(baseline_config, distro)}
-        expected_removed = {f"Ros2ForUnity/{p}" for p in inv.load_expected_removed(baseline_config, distro)}
-        added = sorted(cur - prev)
-        removed = sorted(prev - cur)
-        if set(added) != expected_added or set(removed) != expected_removed:
-            raise RuntimeError(
-                f"{distro}: inventory diff mismatch vs {baseline_tag}: "
-                f"added={added} expectedAdded={sorted(expected_added)} "
-                f"removed={removed} expectedRemoved={sorted(expected_removed)}"
+        with tempfile.TemporaryDirectory(prefix="r2fu-inv-actual-") as tmp:
+            asset_dir = pathlib.Path(tmp) / "Ros2ForUnity"
+            for rel_name in _extract_dll_zip_inventory(zip_path, prefix):
+                target = asset_dir / pathlib.PurePosixPath(rel_name[len("Ros2ForUnity/"):])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"")
+            report = inv.validate_inventory(
+                asset_dir=asset_dir,
+                expected_zip=baseline_zip,
+                expected_sha256=expected_sha,
+                ros_distro=distro,
+                expected_removed=inv.load_expected_removed(baseline_config, distro),
+                expected_added=inv.load_expected_added(baseline_config, distro),
             )
-        report = {"baselineTag": baseline_tag, "baselineCount": len(prev), "count": len(cur), "added": added, "removed": removed}
         _write_log(log_path, [json.dumps(report, indent=2)])
         return report
 
@@ -113,15 +117,35 @@ def _run_inventory_diff(
         raise RuntimeError(
             "Linux inventory diff requires --previous-linux-zip pointing to the prior trusted Linux ZIP."
         )
+    if not previous_linux_zip_sha256 or len(previous_linux_zip_sha256.strip()) != 64:
+        raise RuntimeError(
+            "Linux inventory diff requires --previous-linux-zip-sha256 with the trusted 64-hex SHA-256 digest."
+        )
+    expected_linux_sha = previous_linux_zip_sha256.strip().lower()
+    with tempfile.TemporaryDirectory(prefix="r2fu-inv-linux-") as tmp:
+        snapshot = pathlib.Path(tmp) / "prev-linux.zip"
+        snapshot.write_bytes(previous_linux_zip.read_bytes())
+        actual_linux_sha = sha256_file(snapshot)
+        if actual_linux_sha != expected_linux_sha:
+            raise RuntimeError(
+                f"Previous Linux ZIP SHA-256 mismatch: expected {expected_linux_sha}, got {actual_linux_sha}."
+            )
+        with zipfile.ZipFile(snapshot) as zf:
+            prev_names = set(zf.namelist())
     with zipfile.ZipFile(zip_path) as zf:
         cur_names = set(zf.namelist())
-    with zipfile.ZipFile(previous_linux_zip) as zf:
-        prev_names = set(zf.namelist())
     cur_so = {n for n in cur_names if n.startswith("Ros2ForUnity/Plugins/Linux/x86_64/") and (".so." in n or n.endswith(".so"))}
     prev_so = {n for n in prev_names if n.startswith("Ros2ForUnity/Plugins/Linux/x86_64/") and (".so." in n or n.endswith(".so"))}
     added = sorted(cur_so - prev_so)
     removed = sorted(prev_so - cur_so)
-    report = {"previousLinuxZip": str(previous_linux_zip), "baselineCount": len(prev_so), "count": len(cur_so), "added": added, "removed": removed}
+    report = {
+        "previousLinuxZip": str(previous_linux_zip),
+        "previousLinuxZipSha256": actual_linux_sha,
+        "baselineCount": len(prev_so),
+        "count": len(cur_so),
+        "added": added,
+        "removed": removed,
+    }
     _write_log(log_path, [json.dumps(report, indent=2)])
     if removed:
         raise RuntimeError(f"Unexpected removed Linux shared objects: {removed}")
@@ -181,6 +205,7 @@ def run_non_unity_check(
     ros2_windows_root: pathlib.Path,
     baseline_config: pathlib.Path,
     previous_linux_zip: pathlib.Path | None,
+    previous_linux_zip_sha256: str | None = None,
     wsl2_distro: str,
     log_path: pathlib.Path,
 ) -> dict[str, object]:
@@ -199,6 +224,7 @@ def run_non_unity_check(
             zip_path=zip_path,
             baseline_config=baseline_config,
             previous_linux_zip=previous_linux_zip,
+            previous_linux_zip_sha256=previous_linux_zip_sha256,
             log_path=log_path,
         )
     if kind == "openssl":

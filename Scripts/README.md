@@ -335,6 +335,7 @@ python .\Scripts\validate\run_release_verification.py `
   --unity-windows-editor <unity-6000.0-exe> `
   --unity-host-editor <unity-6000.3-exe> `
   --previous-linux-zip <prev-jazzy-wsl2-zip> `
+  --previous-linux-zip-sha256 <prev-jazzy-wsl2-sha256> `
   --scratch-root .\.build\rv
 ```
 
@@ -343,7 +344,7 @@ Useful options:
 - `--dry-run`: print the resolved sequential plan without running checks.
 - `--check-only`: fail non-zero if any matrix item is missing, failed, mismatched on ZIP SHA-256, or skipped without a reason.
 - `--only <id>`: run selected matrix item(s) (repeatable or comma-separated); combine with `--no-check-after` when backfilling a subset.
-- `--resume`: skip an item only when its latest state is `PASS` with matching `zipSha256` and `testSourceCommit`.
+- `--resume`: skip an item only when its latest state is `PASS` with matching `zipSha256`, `testSourceCommit`, and `itemDefinitionSha256`.
 - `--skip <id>:<reason>`: record an explicit skip with a mandatory non-empty reason.
 - `--zenoh-port <port>`: override Zenoh router/session port (otherwise the runner uses `7447` when bindable and falls back to a free loopback port via temporary JSON5 configs when Windows reserves `7447`).
 

@@ -199,14 +199,19 @@ def ensure_prepared_host(
     host_dir: pathlib.Path,
     zip_path: pathlib.Path,
     zip_sha256: str,
+    test_source_commit: str,
     log_path: pathlib.Path,
 ) -> dict[str, object]:
-    """Prepare a disposable UnityTestHost without -SourceCheckout if missing or bound to another ZIP."""
+    """Prepare a disposable UnityTestHost without -SourceCheckout unless ZIP and test source match."""
     ti_path = host_dir / "test-input.json"
-    if ti_path.is_file():
-        ti = json.loads(ti_path.read_text(encoding="utf-8-sig"))
-        if str(ti.get("zipSha256", "")).lower() == zip_sha256.lower():
-            return ti
+    stamp_path = host_dir / ".rv-host-stamp.json"
+    if ti_path.is_file() and stamp_path.is_file():
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+        if (
+            str(stamp.get("zipSha256", "")).lower() == zip_sha256.lower()
+            and str(stamp.get("testSourceCommit", "")) == test_source_commit
+        ):
+            return json.loads(ti_path.read_text(encoding="utf-8-sig"))
     wait_for_idle_toolchain()
     _copy_clean_host_template(host_template, host_dir)
     cmd = [
@@ -216,6 +221,10 @@ def ensure_prepared_host(
     rc = run_cmd(cmd, log_path, cwd=host_dir)
     if rc != 0:
         raise RuntimeError(f"UnityTestHost prepare failed ({rc}); see {log_path}")
+    stamp_path.write_text(
+        json.dumps({"zipSha256": zip_sha256.lower(), "testSourceCommit": test_source_commit}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     return json.loads(ti_path.read_text(encoding="utf-8-sig"))
 
 
@@ -291,15 +300,31 @@ def run_player_smoke(
     return rc, cmd, meta
 
 
+def _archive_player_logs(out_dir: pathlib.Path, attempt_dir: pathlib.Path) -> list[str]:
+    archived: list[str] = []
+    if not out_dir.is_dir():
+        return archived
+    dst_root = attempt_dir / "player-artifacts"
+    for path in sorted(out_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in (".log", ".json"):
+            target = dst_root / path.relative_to(out_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            archived.append(str(target))
+    return archived
+
+
 def run_unity_host_item(
     item: dict[str, object],
     *,
     r2fu_root: pathlib.Path,
     zip_path: pathlib.Path,
     zip_sha256: str,
+    test_source_commit: str,
     unity_editor: pathlib.Path,
     scratch_root: pathlib.Path,
     attempt_dir: pathlib.Path,
+    attempt_num: int,
     attempt_log: pathlib.Path,
 ) -> tuple[int, list[str], dict[str, object]]:
     distro = str(item["distro"])
@@ -309,7 +334,7 @@ def run_unity_host_item(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     ti = ensure_prepared_host(
         host_template=host_template, host_dir=host_dir, zip_path=zip_path,
-        zip_sha256=zip_sha256, log_path=attempt_dir / "prepare.log",
+        zip_sha256=zip_sha256, test_source_commit=test_source_commit, log_path=attempt_dir / "prepare.log",
     )
     wait_for_idle_toolchain()
     if kind in ("unity_host_editmode", "unity_host_playmode"):
@@ -330,14 +355,16 @@ def run_unity_host_item(
 
     backend = "Mono" if item["backend"] == "mono" else "IL2CPP"
     runs = int(item.get("runCount", 10))
-    out_exe = scratch_root / "p" / distro / str(item["backend"]) / "Probe.exe"
+    out_dir = scratch_root / "p" / distro / str(item["backend"]) / f"a{attempt_num}"
+    out_exe = out_dir / "Probe.exe"
     cmd = [
         "cmd.exe", "/d", "/c", str(host_dir / "run_host.cmd"), str(host_dir / "build_player.ps1"),
         "-Target", "Windows", "-Backend", backend, "-UnityPath", str(unity_editor),
         "-Output", str(out_exe), "-Run", "-RunCount", str(runs),
     ]
     rc = run_cmd(cmd, attempt_log, cwd=host_dir)
-    return rc, cmd, {"runs": runs, "testInput": ti}
+    archived = _archive_player_logs(out_dir, attempt_dir)
+    return rc, cmd, {"runs": runs, "testInput": ti, "archivedPlayerLogs": archived}
 
 
 def run_f12_item(
@@ -346,6 +373,7 @@ def run_f12_item(
     r2fu_root: pathlib.Path,
     zip_path: pathlib.Path,
     zip_sha256: str,
+    test_source_commit: str,
     unity_editor: pathlib.Path,
     scratch_root: pathlib.Path,
     attempt_dir: pathlib.Path,
@@ -358,7 +386,7 @@ def run_f12_item(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     ensure_prepared_host(
         host_template=host_template, host_dir=host_dir, zip_path=zip_path,
-        zip_sha256=zip_sha256, log_path=attempt_dir / "prepare.log",
+        zip_sha256=zip_sha256, test_source_commit=test_source_commit, log_path=attempt_dir / "prepare.log",
     )
     signal_dir = scratch_root / "sig" / distro
     if signal_dir.exists():

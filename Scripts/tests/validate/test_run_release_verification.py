@@ -69,6 +69,8 @@ class ReleaseVerificationTests(unittest.TestCase):
 
     def test_missing_failed_hash_mismatch_and_unexplained_skip_rejected(self) -> None:
         matrix = _mini_matrix()
+        def_a = vl.item_definition_sha256(matrix[0])
+        def_b = vl.item_definition_sha256(matrix[1])
         digests = {"jazzy/a.zip": "1" * 64}
         ledger = vl.empty_ledger("v1.3.0-rc.1", vl.DEFAULT_MATRIX_PATH)
 
@@ -79,8 +81,8 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.assertTrue(any("item-b: missing" in p for p in problems))
 
         # Failed item + hash mismatch
-        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "2" * 64, "testSourceCommit": "c1"})
-        vl.record_attempt(ledger, "item-b", {"status": "FAIL", "zipSha256": "1" * 64, "testSourceCommit": "c1"})
+        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "2" * 64, "itemDefinitionSha256": def_a, "testSourceCommit": "c1"})
+        vl.record_attempt(ledger, "item-b", {"status": "FAIL", "zipSha256": "1" * 64, "itemDefinitionSha256": def_b, "testSourceCommit": "c1"})
         problems = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
         self.assertTrue(any("SHA-256 mismatch" in p for p in problems))
         self.assertTrue(any("recorded status is FAIL" in p for p in problems))
@@ -93,29 +95,31 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.assertTrue(any("SKIP entry has no reason" in p for p in problems))
 
         # Explained skip without matching zipSha256 rejected (stale skip after ZIP change).
-        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "1" * 64, "testSourceCommit": "c1"})
-        vl.record_attempt(ledger, "item-b", {"status": "SKIP", "skipReason": "Hardware unavailable", "zipSha256": "9" * 64})
+        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "1" * 64, "itemDefinitionSha256": def_a, "testSourceCommit": "c1"})
+        vl.record_attempt(ledger, "item-b", {"status": "SKIP", "skipReason": "Hardware unavailable", "zipSha256": "9" * 64, "itemDefinitionSha256": def_b})
         problems = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
         self.assertTrue(any("SKIP entry ZIP SHA-256 mismatch" in p for p in problems))
 
-        # Explained skip bound to current zipSha256 accepted when other item matches hash.
-        vl.record_attempt(ledger, "item-b", {"status": "SKIP", "skipReason": "Hardware unavailable", "zipSha256": "1" * 64})
+        # Explained skip bound to current zipSha256 and item definition accepted when other item matches hash.
+        vl.record_attempt(ledger, "item-b", {"status": "SKIP", "skipReason": "Hardware unavailable", "zipSha256": "1" * 64, "itemDefinitionSha256": def_b})
         problems = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
         self.assertEqual(problems, [])
 
     def test_resume_and_failure_history_preservation(self) -> None:
         ledger = vl.empty_ledger("v1.3.0-rc.1", vl.DEFAULT_MATRIX_PATH)
-        vl.record_attempt(ledger, "item-a", {"status": "FAIL", "zipSha256": "a" * 64, "testSourceCommit": "c1", "error": "boom"})
-        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c1"))
-        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "a" * 64, "testSourceCommit": "c1"})
+        def_a = vl.item_definition_sha256(_mini_matrix()[0])
+        vl.record_attempt(ledger, "item-a", {"status": "FAIL", "zipSha256": "a" * 64, "itemDefinitionSha256": def_a, "testSourceCommit": "c1", "error": "boom"})
+        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c1", expected_item_def_sha256=def_a))
+        vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": "a" * 64, "itemDefinitionSha256": def_a, "testSourceCommit": "c1"})
         entry = ledger["items"]["item-a"]
         self.assertEqual(len(entry["attempts"]), 2)
         self.assertEqual(entry["attempts"][0]["status"], "FAIL")
         self.assertEqual(entry["attempts"][1]["status"], "PASS")
         self.assertIn("Recovered after 1 prior failed attempt", entry["attempts"][1]["recoveryNote"])
-        self.assertTrue(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c1"))
-        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="b" * 64, expected_test_source_commit="c1"))
-        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c2"))
+        self.assertTrue(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c1", expected_item_def_sha256=def_a))
+        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="b" * 64, expected_test_source_commit="c1", expected_item_def_sha256=def_a))
+        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c2", expected_item_def_sha256=def_a))
+        self.assertFalse(vl.can_resume_item(ledger, "item-a", expected_zip_sha256="a" * 64, expected_test_source_commit="c1", expected_item_def_sha256="0" * 64))
 
     def test_check_only_returns_nonzero_when_item_missing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -124,10 +128,15 @@ class ReleaseVerificationTests(unittest.TestCase):
             zip_path.parent.mkdir(parents=True)
             zip_path.write_bytes(b"zipdata")
             digest = hashlib.sha256(b"zipdata").hexdigest()
+            matrix = _mini_matrix()
             matrix_path = root / "matrix.json"
-            matrix_path.write_text(json.dumps({"items": _mini_matrix()}), encoding="utf-8")
+            matrix_path.write_text(json.dumps({"items": matrix}), encoding="utf-8")
             ledger = vl.empty_ledger("v1.3.0-rc.1", matrix_path)
-            vl.record_attempt(ledger, "item-a", {"status": "PASS", "zipSha256": digest, "testSourceCommit": "c1"})
+            vl.record_attempt(ledger, "item-a", {
+                "status": "PASS", "zipSha256": digest,
+                "itemDefinitionSha256": vl.item_definition_sha256(matrix[0]),
+                "testSourceCommit": "c1",
+            })
             ledger_path = root / "evidence" / "verification-ledger.json"
             vl.save_ledger(ledger_path, ledger)
             rc = rv.main([
@@ -221,7 +230,7 @@ class ReleaseVerificationTests(unittest.TestCase):
             ledger_path = root / "ev" / "verification-ledger.json"
             calls: list[tuple[str, int, pathlib.Path]] = []
 
-            def fake_dispatch(item, args, zip_path, zip_sha, attempt_dir, attempt_num, attempt_log):
+            def fake_dispatch(item, args, zip_path, zip_sha, test_commit, attempt_dir, attempt_num, attempt_log):
                 calls.append((str(item["id"]), attempt_num, attempt_dir))
                 attempt_dir.mkdir(parents=True, exist_ok=True)
                 attempt_log.write_text(f"log-{item['id']}-{attempt_num}", encoding="utf-8")
@@ -302,8 +311,9 @@ class ReleaseVerificationTests(unittest.TestCase):
                         mock.patch.object(vu, "run_cmd", return_value=0):
                     rc, _, meta = vu.run_unity_host_item(
                         item, r2fu_root=root, zip_path=root / "z.zip", zip_sha256="a" * 64,
-                        unity_editor=root / "Unity.exe", scratch_root=root / "sc",
-                        attempt_dir=attempt_dir, attempt_log=attempt_dir / "a.log",
+                        test_source_commit="c1", unity_editor=root / "Unity.exe",
+                        scratch_root=root / "sc", attempt_dir=attempt_dir,
+                        attempt_num=1, attempt_log=attempt_dir / "a.log",
                     )
                 self.assertNotEqual(rc, 0)
                 self.assertEqual(meta["counts"]["skipped"], skipped)

@@ -26,6 +26,7 @@ from _verification_ledger import (  # noqa: E402
     DEFAULT_LEDGER_FILENAME,
     DEFAULT_MATRIX_PATH,
     can_resume_item,
+    item_definition_sha256,
     load_ledger,
     load_matrix,
     now_iso,
@@ -99,6 +100,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--ros2-windows-root", type=pathlib.Path, default=WORKSPACE_ROOT / "ros2-windows")
     parser.add_argument("--baseline-config", type=pathlib.Path, default=SCRIPT_DIR / "native_inventory_baseline.json")
     parser.add_argument("--previous-linux-zip", type=pathlib.Path, default=None)
+    parser.add_argument("--previous-linux-zip-sha256", default=None, help="Trusted SHA-256 for --previous-linux-zip.")
     parser.add_argument("--wsl2-distro", default="Ubuntu")
     parser.add_argument("--zenoh-port", type=int, default=None)
     parser.add_argument("--only", action="append", default=[], help="Matrix item id (repeatable or comma-separated).")
@@ -136,6 +138,7 @@ def _dispatch_item(
     args: argparse.Namespace,
     zip_path: pathlib.Path,
     zip_sha: str,
+    test_commit: str,
     attempt_dir: pathlib.Path,
     attempt_num: int,
     attempt_log: pathlib.Path,
@@ -146,7 +149,8 @@ def _dispatch_item(
         detail = run_non_unity_check(
             item, release_tag=args.release_tag, artifact_root=args.artifact_root, r2fu_root=args.r2fu_root,
             ros2_windows_root=args.ros2_windows_root, baseline_config=args.baseline_config,
-            previous_linux_zip=args.previous_linux_zip, wsl2_distro=args.wsl2_distro, log_path=attempt_log,
+            previous_linux_zip=args.previous_linux_zip, previous_linux_zip_sha256=args.previous_linux_zip_sha256,
+            wsl2_distro=args.wsl2_distro, log_path=attempt_log,
         )
         return 0, [f"non_unity:{kind}:{item['id']}"], detail
     if kind == "player_smoke":
@@ -159,20 +163,22 @@ def _dispatch_item(
     if kind in ("unity_host_editmode", "unity_host_playmode", "unity_host_player"):
         assert editor is not None
         return run_unity_host_item(
-            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha,
-            unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir, attempt_log=attempt_log,
+            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha, test_source_commit=test_commit,
+            unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir,
+            attempt_num=attempt_num, attempt_log=attempt_log,
         )
     if kind == "f12_domain_reload":
         assert editor is not None
         return run_f12_item(
-            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha,
+            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha, test_source_commit=test_commit,
             unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir, attempt_log=attempt_log,
         )
     if kind == "unity_actions":
         assert editor is not None
         return run_unity_actions_item(
-            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha,
-            unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir, attempt_log=attempt_log,
+            item, r2fu_root=args.r2fu_root, zip_path=zip_path, zip_sha256=zip_sha, test_source_commit=test_commit,
+            unity_editor=editor, scratch_root=args.scratch_root, attempt_dir=attempt_dir,
+            attempt_num=attempt_num, attempt_log=attempt_log,
         )
     if kind == "rclpy_action_interop":
         return run_rclpy_action_interop(
@@ -199,10 +205,11 @@ def _run_one(
     editor = _select_editor(item, args)
     actual_unity = detect_unity_version(editor) if editor is not None else None
     started_at = now_iso()
+    item_def_sha = item_definition_sha256(item)
     print(f"RUN {item_id} (attempt {attempt_num}) | {zip_path.name}", flush=True)
     with RunnerOverlapWatcher() as watcher:
         try:
-            rc, cmd, detail = _dispatch_item(item, args, zip_path, zip_sha, attempt_dir, attempt_num, attempt_log)
+            rc, cmd, detail = _dispatch_item(item, args, zip_path, zip_sha, test_commit, attempt_dir, attempt_num, attempt_log)
         except Exception as exc:
             attempt_dir.mkdir(parents=True, exist_ok=True)
             attempt_log.write_text(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}", encoding="utf-8")
@@ -212,7 +219,8 @@ def _run_one(
     record_attempt(ledger, item_id, {
         "status": status, "startedAt": started_at, "finishedAt": finished_at, "command": cmd,
         "exitCode": rc, "logPath": str(attempt_log), "attemptDir": str(attempt_dir),
-        "zipSha256": zip_sha, "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
+        "zipSha256": zip_sha, "itemDefinitionSha256": item_def_sha,
+        "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
         "rmw": item["rmw"], "testSourceCommit": test_commit,
         "ciOverlapDetected": bool(watcher.seen_pids), "ciRunnerPidsSeen": sorted(watcher.seen_pids),
         "details": detail,
@@ -267,7 +275,9 @@ def main(argv: list[str] | None = None) -> int:
             resume_note = (
                 " RESUME_SKIP"
                 if args.resume and sha != "MISSING_ZIP" and can_resume_item(
-                    ledger, str(item["id"]), expected_zip_sha256=sha, expected_test_source_commit=test_commit
+                    ledger, str(item["id"]), expected_zip_sha256=sha,
+                    expected_test_source_commit=test_commit,
+                    expected_item_def_sha256=item_definition_sha256(item),
                 )
                 else ""
             )
@@ -282,10 +292,12 @@ def main(argv: list[str] | None = None) -> int:
         zip_sha = expected_digests.get(rel, "")
         editor = _select_editor(item, args)
         actual_unity = detect_unity_version(editor) if editor is not None else None
+        item_def_sha = item_definition_sha256(item)
         if item_id in skips:
             record_attempt(ledger, item_id, {
                 "status": "SKIP", "skipReason": skips[item_id], "startedAt": now_iso(), "finishedAt": now_iso(),
                 "command": [], "exitCode": 0, "logPath": None, "zipSha256": zip_sha or None,
+                "itemDefinitionSha256": item_def_sha,
                 "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
                 "rmw": item["rmw"], "testSourceCommit": test_commit,
             })
@@ -296,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             record_attempt(ledger, item_id, {
                 "status": "FAIL", "error": f"Missing artifact ZIP: {zip_path}", "startedAt": now_iso(), "finishedAt": now_iso(),
                 "command": [], "exitCode": 2, "logPath": None, "zipSha256": None,
+                "itemDefinitionSha256": item_def_sha,
                 "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
                 "rmw": item["rmw"], "testSourceCommit": test_commit,
             })
@@ -303,8 +316,11 @@ def main(argv: list[str] | None = None) -> int:
             any_failed = True
             print(f"FAIL {item_id}: missing ZIP {zip_path}", flush=True)
             continue
-        if args.resume and can_resume_item(ledger, item_id, expected_zip_sha256=zip_sha, expected_test_source_commit=test_commit):
-            print(f"RESUME_SKIP {item_id} (PASS matches zipSha256 & testSourceCommit)", flush=True)
+        if args.resume and can_resume_item(
+            ledger, item_id, expected_zip_sha256=zip_sha,
+            expected_test_source_commit=test_commit, expected_item_def_sha256=item_def_sha,
+        ):
+            print(f"RESUME_SKIP {item_id} (PASS matches zipSha256, testSourceCommit & itemDef)", flush=True)
             continue
         if not _run_one(item, args, zip_path, zip_sha, evidence_dir, ledger, test_commit):
             any_failed = True

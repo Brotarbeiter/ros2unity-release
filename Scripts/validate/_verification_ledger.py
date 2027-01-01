@@ -60,6 +60,12 @@ def sha256_file(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def item_definition_sha256(item: dict[str, object]) -> str:
+    """Return a stable SHA-256 digest of a matrix item's canonical definition."""
+    canonical = json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 def empty_ledger(release_tag: str, matrix_path: pathlib.Path) -> dict[str, object]:
     return {
         "schemaVersion": 1,
@@ -112,6 +118,7 @@ def record_attempt(ledger: dict[str, object], item_id: str, attempt: dict[str, o
     attempts.append(attempt)
     entry["status"] = status
     entry["zipSha256"] = attempt.get("zipSha256")
+    entry["itemDefinitionSha256"] = attempt.get("itemDefinitionSha256")
     entry["testSourceCommit"] = attempt.get("testSourceCommit")
     entry["unityVersion"] = attempt.get("unityVersion")
     entry["rmw"] = attempt.get("rmw")
@@ -125,11 +132,15 @@ def can_resume_item(
     *,
     expected_zip_sha256: str,
     expected_test_source_commit: str,
+    expected_item_def_sha256: str | None = None,
 ) -> bool:
-    """Resume skips an item only when its latest recorded state is PASS with identical ZIP and test commit."""
+    """Resume skips an item only when PASS matches ZIP SHA-256, test commit, and matrix definition."""
     entry = ledger.get("items", {}).get(item_id)
     if not isinstance(entry, dict) or entry.get("status") != "PASS":
         return False
+    if expected_item_def_sha256 is not None:
+        if str(entry.get("itemDefinitionSha256") or "").lower() != expected_item_def_sha256.lower():
+            return False
     return (
         str(entry.get("zipSha256") or "").lower() == expected_zip_sha256.lower()
         and str(entry.get("testSourceCommit") or "") == expected_test_source_commit
@@ -170,6 +181,8 @@ def verify_ledger(
         if status == "FAIL":
             problems.append(f"{item_id}: recorded status is FAIL.")
             continue
+        expected_def_sha = item_definition_sha256(item)
+        recorded_def_sha = str(entry.get("itemDefinitionSha256") or "").lower()
         if status == "SKIP":
             reason = str(entry.get("skipReason") or "").strip()
             if not reason:
@@ -181,6 +194,12 @@ def verify_ledger(
                     f"{item_id}: SKIP entry ZIP SHA-256 mismatch "
                     f"(recorded={recorded_sha or 'missing'}, expected={expected_sha.lower()})."
                 )
+                continue
+            if recorded_def_sha != expected_def_sha:
+                problems.append(
+                    f"{item_id}: matrix item definition mismatch "
+                    f"(recorded={recorded_def_sha or 'missing'}, expected={expected_def_sha})."
+                )
             continue
         if status != "PASS":
             problems.append(f"{item_id}: invalid status {status!r}.")
@@ -189,6 +208,12 @@ def verify_ledger(
         if recorded_sha != expected_sha.lower():
             problems.append(
                 f"{item_id}: ZIP SHA-256 mismatch (recorded={recorded_sha or 'missing'}, expected={expected_sha.lower()})."
+            )
+            continue
+        if recorded_def_sha != expected_def_sha:
+            problems.append(
+                f"{item_id}: matrix item definition mismatch "
+                f"(recorded={recorded_def_sha or 'missing'}, expected={expected_def_sha})."
             )
     return problems
 

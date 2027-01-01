@@ -265,6 +265,7 @@ def write_passing_verification_ledger(
             "exitCode": 0,
             "logPath": None,
             "zipSha256": vl.sha256_file(zip_path),
+            "itemDefinitionSha256": vl.item_definition_sha256(item),
             "unityVersion": item["unityVersion"],
             "rmw": item["rmw"],
             "testSourceCommit": test_source_commit,
