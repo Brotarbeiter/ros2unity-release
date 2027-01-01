@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -148,3 +149,26 @@ def verify_reported_zip_sha256(reported: object, expected_zip_sha256: str, *, la
     if actual != expected:
         return f"{label}: reported zipSha256 mismatch (reported={actual}, expected={expected})."
     return None
+
+
+def terminate_process_tree(proc: subprocess.Popen[object]) -> None:
+    """Force-terminate only the process tree rooted at `proc.pid`."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass

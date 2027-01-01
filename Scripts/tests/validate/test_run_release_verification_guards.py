@@ -83,7 +83,7 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             zip_path.write_bytes(b"zip")
             calls = 0
 
-            def fake_prepare(cmd, log_path, *, cwd, env=None, unset_env=()):
+            def fake_prepare(cmd, log_path, *, cwd, env=None, unset_env=(), timeout_seconds=None):
                 nonlocal calls
                 calls += 1
                 (cwd / "test-input.json").write_text(json.dumps({"call": calls, "zipSha256": "a" * 64}), encoding="utf-8")
@@ -187,7 +187,7 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             seen_out_dirs: list[pathlib.Path] = []
 
             def make_runner(rc: int, marker: str):
-                def _run(cmd, log_path, *, cwd, env=None, unset_env=()):
+                def _run(cmd, log_path, *, cwd, env=None, unset_env=(), timeout_seconds=None):
                     self.assertEqual(env, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
                     self.assertIn("CYCLONEDDS_URI", unset_env)
                     out_exe = pathlib.Path(cmd[cmd.index("-Output") + 1])
@@ -276,7 +276,7 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             item = {"id": "smoke-j", "kind": "player_smoke", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono"}
             attempt_dir = root / "att"
             def write_summary(payload):
-                def _run(cmd, log_path, *, cwd, env=None, unset_env=()):
+                def _run(cmd, log_path, *, cwd, env=None, unset_env=(), timeout_seconds=None):
                     sc = pathlib.Path(cmd[cmd.index("--scratch-root") + 1])
                     sc.mkdir(parents=True, exist_ok=True)
                     plog = sc / "unity-player-run.log"

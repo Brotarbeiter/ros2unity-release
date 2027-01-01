@@ -153,11 +153,13 @@ Proceed only after `run_release_verification.py --check-only` passes (zero missi
 
    ```powershell
    $releaseArgs = @("--release-tag", "<release-tag>", "--include-jazzy-wsl2", "--artifact-root", ".\artifacts\ros2-for-unity\<release-tag>")
-   python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --write-attestation .\OpenSSH\release-attestation-<release-tag>.json
+   python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --expected-test-source-commit "release:<orchestration-sha>|r2fu:<r2fu-sha>" --write-attestation .\OpenSSH\release-attestation-<release-tag>.json
    pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation-<release-tag>.json
    $trustArgs = @("--attestation", ".\OpenSSH\release-attestation-<release-tag>.json", "--allowed-signers", ".\OpenSSH\allowed_signers")
    python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs @trustArgs --dry-run
    ```
+
+   - `--expected-test-source-commit` uses the ledger format `release:<sha>|r2fu:<sha>` and is signed into the attestation as `verificationTestSourceCommit`.
 
    - Never overwrite an existing attestation file; pick a new filename if needed. Regenerate and re-sign if any ZIP or sidecar changes.
    - Never print, copy, commit, or place private signing keys in evidence.

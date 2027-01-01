@@ -27,6 +27,7 @@ from _verification_env import (  # noqa: E402
     detect_actual_unity_version,
     list_active_processes,
     rmw_env_override,
+    terminate_process_tree,
     verify_reported_zip_sha256,
     verify_rmw_in_log_text,
     wait_for_idle_toolchain,
@@ -124,20 +125,30 @@ def run_cmd(
     cwd: pathlib.Path,
     env: dict[str, str] | None = None,
     unset_env: tuple[str, ...] = (),
+    timeout_seconds: float | None = None,
 ) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     full_env = apply_env_overrides(os.environ, env, unset_env)
+    popen_kwargs: dict[str, object] = {} if os.name == "nt" else {"start_new_session": True}
     with log_path.open("w", encoding="utf-8") as lf:
         lf.write(f"cwd={cwd}\ncmd={cmd}\n")
         if env:
             lf.write(f"extraEnv={env}\n")
         if unset_env:
             lf.write(f"unsetEnv={list(unset_env)}\n")
+        if timeout_seconds is not None:
+            lf.write(f"timeoutSeconds={timeout_seconds}\n")
         lf.write("\n")
         lf.flush()
-        proc = subprocess.run(cmd, cwd=str(cwd), env=full_env, stdout=lf, stderr=subprocess.STDOUT, text=True, check=False)
-        lf.write(f"\nexitCode={proc.returncode}\n")
-    return proc.returncode
+        proc = subprocess.Popen(cmd, cwd=str(cwd), env=full_env, stdout=lf, stderr=subprocess.STDOUT, text=True, **popen_kwargs)
+        try:
+            rc = proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(proc)
+            lf.write(f"\nTIMEOUT after {timeout_seconds}s; terminated spawned process tree (pid={proc.pid}).\nexitCode=124\n")
+            return 124
+        lf.write(f"\nexitCode={rc}\n")
+    return rc
 
 
 def ensure_prepared_host(
@@ -171,7 +182,7 @@ def ensure_prepared_host(
         "cmd.exe", "/d", "/c", str(host_dir / "run_host.cmd"),
         str(host_dir / "prepare_host.ps1"), "-ReleaseZip", str(zip_path),
     ]
-    rc = run_cmd(cmd, log_path, cwd=host_dir)
+    rc = run_cmd(cmd, log_path, cwd=host_dir, timeout_seconds=600)
     if rc != 0:
         raise RuntimeError(f"UnityTestHost prepare failed ({rc}); see {log_path}")
     ti = json.loads(ti_path.read_text(encoding="utf-8-sig"))
@@ -233,7 +244,7 @@ def run_player_smoke(
         meta["zenohPort"] = port_mode
 
     attempt_dir.mkdir(parents=True, exist_ok=True)
-    rc = run_cmd(cmd, attempt_log, cwd=SCRIPTS_ROOT.parent, env=extra_env, unset_env=unset_env)
+    rc = run_cmd(cmd, attempt_log, cwd=SCRIPTS_ROOT.parent, env=extra_env, unset_env=unset_env, timeout_seconds=2400)
     summaries = sorted(item_scratch.rglob("validation-summary.json")) if item_scratch.exists() else []
     if len(summaries) > 1:
         meta["error"] = f"Ambiguous player_smoke summaries found under '{item_scratch}': {[str(p) for p in summaries]}"
@@ -342,7 +353,7 @@ def run_unity_host_item(
             "cmd.exe", "/d", "/c", str(host_dir / "run_host.cmd"), str(host_dir / "run_tests.ps1"),
             "-TestPlatform", mode, "-UnityPath", str(unity_editor), "-Results", str(xml_path),
         ]
-        rc = run_cmd(cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env)
+        rc = run_cmd(cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env, timeout_seconds=1200)
         meta: dict[str, object] = {"testInput": ti}
         log_file = pathlib.Path(f"{xml_path}.log")
         if log_file.is_file():
@@ -367,7 +378,7 @@ def run_unity_host_item(
         "-Target", "Windows", "-Backend", backend, "-UnityPath", str(unity_editor),
         "-Output", str(out_exe), "-Run", "-RunCount", str(runs),
     ]
-    rc = run_cmd(cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env)
+    rc = run_cmd(cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env, timeout_seconds=2400)
     archived = _archive_player_logs(out_dir, attempt_dir)
     meta = {"runs": runs, "testInput": ti, "archivedPlayerLogs": archived}
     rmw_ok, seen, rmw_err = _verify_player_artifact_rmw(archived, expected_rmw)
@@ -444,6 +455,7 @@ def run_f12_item(
             rc = run_cmd(
                 unity_cmd, attempt_log, cwd=host_dir,
                 env={**rmw_env, "R2FU_F12_SIGNAL_DIR": str(signal_dir)}, unset_env=unset_env,
+                timeout_seconds=900,
             )
             (signal_dir / "done").write_text("done", encoding="utf-8")
             obs_rc = obs.wait(timeout=60)

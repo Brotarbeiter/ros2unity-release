@@ -357,6 +357,72 @@ class ReleaseVerificationTests(unittest.TestCase):
                 self.assertEqual(meta["counts"]["skipped"], skipped)
                 self.assertEqual(meta["counts"]["inconclusive"], inconclusive)
 
+    def test_run_cmd_timeout_terminates_process_tree_and_records_log(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            log_path = root / "timeout.log"
+            rc = vu.run_cmd(
+                [sys.executable, "-u", "-c", "import time; print('child-started', flush=True); time.sleep(30)"],
+                log_path, cwd=root, timeout_seconds=0.5,
+            )
+            self.assertEqual(rc, 124)
+            text = log_path.read_text(encoding="utf-8")
+            self.assertIn("child-started", text)
+            self.assertIn("TIMEOUT after 0.5s", text)
+            self.assertIn("exitCode=124", text)
+
+    def test_unity_actions_player_run_uses_explicit_timeout(self) -> None:
+        import _verification_features as vf
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            probe_dir = root / "r2fu" / "tests" / "UnityTestHost" / "Probes" / "ReleaseFeatures"
+            probe_dir.mkdir(parents=True)
+            for name in (
+                "R2FU.ReleaseFeatures.EditMode.asmdef",
+                "ReleaseActionWakeEditModeTests.cs",
+                "ReleaseActionPlayerProbe.cs",
+                "ReleaseActionPlayerBuilder.cs",
+            ):
+                (probe_dir / name).write_text("// stub\n", encoding="utf-8")
+            for sub in ("Probe", "Editor"):
+                (root / "sc" / "h" / "jazzy" / "Assets" / sub).mkdir(parents=True)
+            attempt_dir = root / "att"
+            attempt_dir.mkdir()
+            (attempt_dir / "EditMode-Actions.xml").write_text(
+                '<test-run total="4" passed="4" failed="0" skipped="0" inconclusive="0">'
+                + "".join(
+                    f'<test-case fullname="ReleaseActionWakeEditModeTests.{n}" result="Passed" />'
+                    for n in vf.EXPECTED_ACTIONS_EDITMODE_TESTS
+                )
+                + "</test-run>",
+                encoding="utf-8",
+            )
+            (attempt_dir / "EditMode-Actions.log").write_text("RMW: rmw_fastrtps_cpp\n", encoding="utf-8")
+            seen_timeouts: list[tuple[str, float | None]] = []
+
+            def fake_run(cmd, log_path, *, cwd, env=None, unset_env=(), timeout_seconds=None):
+                seen_timeouts.append((pathlib.Path(cmd[0]).name, timeout_seconds))
+                if "-rvBuildPath" in cmd:
+                    out = pathlib.Path(cmd[cmd.index("-rvBuildPath") + 1])
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(b"exe")
+                    return 0
+                if pathlib.Path(cmd[0]).name == "Probe.exe":
+                    return 124
+                return 0
+
+            item = {"id": "actions-unity-jazzy-windows", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp"}
+            with mock.patch.object(vf, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
+                    mock.patch.object(vf, "wait_for_idle_toolchain", return_value=None), \
+                    mock.patch.object(vf, "run_cmd", side_effect=fake_run):
+                rc, _, _ = vf.run_unity_actions_item(
+                    item, r2fu_root=root / "r2fu", zip_path=root / "z.zip", zip_sha256="a" * 64,
+                    test_source_commit="c1", unity_editor=root / "Unity.exe",
+                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1, attempt_log=attempt_dir / "a.log",
+                )
+            self.assertEqual(rc, 124)
+            self.assertEqual(seen_timeouts, [("Unity.exe", 900), ("Unity.exe", 1800), ("Probe.exe", 180)])
+
 
 if __name__ == "__main__":
     unittest.main()

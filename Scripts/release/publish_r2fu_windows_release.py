@@ -357,7 +357,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--expected-test-source-commit",
         default=None,
-        help="Optional exact testSourceCommit required in every PASS ledger entry.",
+        help="Exact clean testSourceCommit (format: release:<sha>|r2fu:<sha>) required with "
+        "--write-attestation and signed into the attestation as verificationTestSourceCommit.",
     )
     return parser.parse_args(argv)
 

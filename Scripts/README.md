@@ -144,7 +144,7 @@ $releaseArgs = @(
     "--include-jazzy-wsl2",
     "--artifact-root", ".\artifacts\ros2-for-unity\candidates\v1.1.0"
 )
-python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --expected-test-source-commit <test-source-commit> --write-attestation .\OpenSSH\release-attestation.json
+python .\Scripts\release\publish_r2fu_windows_release.py @releaseArgs --expected-test-source-commit "release:<orchestration-sha>|r2fu:<r2fu-sha>" --write-attestation .\OpenSSH\release-attestation.json
 pwsh -NoProfile -File .\Scripts\release\Initialize-R2fuReleaseSigner.ps1 -Attestation .\OpenSSH\release-attestation.json
 $trustArgs = @(
     "--attestation", ".\OpenSSH\release-attestation.json",

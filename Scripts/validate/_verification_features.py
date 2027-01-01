@@ -89,7 +89,7 @@ def run_unity_actions_item(
             "-runTests", "-testPlatform", "EditMode", "-testFilter", "ReleaseActionWakeEditModeTests",
             "-testResults", str(xml_path), "-logFile", str(em_log),
         ]
-        rc = run_cmd(em_cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env)
+        rc = run_cmd(em_cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env, timeout_seconds=900)
         counts = parse_nunit_xml_counts(xml_path) if xml_path.is_file() else {}
         passed_names = parse_nunit_passed_test_names(xml_path) if xml_path.is_file() else []
         missing_tests = [name for name in EXPECTED_ACTIONS_EDITMODE_TESTS if name not in passed_names]
@@ -120,13 +120,14 @@ def run_unity_actions_item(
                 "-rvBuildPath", str(out_exe), "-rvBackend", backend,
                 "-logFile", str(attempt_dir / f"build-{backend}.log"),
             ]
-            brc = run_cmd(b_cmd, attempt_dir / f"build-{backend}-driver.log", cwd=host_dir, env=rmw_env, unset_env=unset_env)
+            brc = run_cmd(b_cmd, attempt_dir / f"build-{backend}-driver.log", cwd=host_dir, env=rmw_env, unset_env=unset_env, timeout_seconds=1800)
             if brc != 0 or not out_exe.is_file():
                 return (brc if brc != 0 else 1), b_cmd, {"counts": counts, "failedBackend": backend}
             r_log = attempt_dir / f"run-{backend}.log"
             rrc = run_cmd(
                 [str(out_exe), "-batchmode", "-nographics", "-logFile", str(r_log)],
-                attempt_dir / f"run-{backend}-driver.log", cwd=out_exe.parent, env=rmw_env, unset_env=unset_env,
+                attempt_dir / f"run-{backend}-driver.log", cwd=out_exe.parent,
+                env=rmw_env, unset_env=unset_env, timeout_seconds=180,
             )
             txt = r_log.read_text(encoding="utf-8", errors="ignore") if r_log.is_file() else ""
             rmw_ok, seen, rmw_err = verify_rmw_in_log_text(txt, expected_rmw, label=r_log.name)
@@ -189,7 +190,7 @@ def run_rclpy_action_interop(
     (proj / "RVInterop.csproj").write_text(csproj, encoding="utf-8")
     shutil.copy2(interop_src / "Program.cs", proj / "Program.cs")
     build_cmd = ["dotnet", "build", str(proj / "RVInterop.csproj"), "-c", "Release"]
-    brc = run_cmd(build_cmd, attempt_dir / "dotnet-build.log", cwd=proj)
+    brc = run_cmd(build_cmd, attempt_dir / "dotnet-build.log", cwd=proj, timeout_seconds=300)
     if brc != 0:
         return brc, build_cmd, {"error": "Interop dotnet build failed"}
     out_dir = proj / "bin" / "Release" / "net10.0"
@@ -228,7 +229,7 @@ def run_rclpy_action_interop(
                 if time.monotonic() > deadline:
                     return 1, build_cmd, {"error": "rclpy server ready timeout"}
                 time.sleep(0.1)
-            rc_cs_a = run_cmd([exe, "client", act_a], cs_log_a, cwd=out_dir, env=cs_env, unset_env=unset_env)
+            rc_cs_a = run_cmd([exe, "client", act_a], cs_log_a, cwd=out_dir, env=cs_env, unset_env=unset_env, timeout_seconds=90)
             rc_py_a = py_proc.wait(timeout=45)
         finally:
             if py_proc.poll() is None:
@@ -257,7 +258,7 @@ def run_rclpy_action_interop(
                 time.sleep(0.1)
             rc_py_b = run_cmd(
                 [sys.executable, "-B", str(enter_env), "--temp-root", str(work / "tb"), "--quiet", "--", "python", str(py_script), "client", act_b],
-                py_log_b, cwd=SCRIPTS_ROOT.parent, env=rmw_env, unset_env=unset_env,
+                py_log_b, cwd=SCRIPTS_ROOT.parent, env=rmw_env, unset_env=unset_env, timeout_seconds=90,
             )
             rc_cs_b = cs_proc.wait(timeout=45)
         finally:
