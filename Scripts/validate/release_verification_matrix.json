@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "description": "Single source of truth for required ROS2 For Unity release verification checks (57 items).",
+  "description": "Single source of truth for required ROS2 For Unity release verification checks (64 items).",
   "notes": [
     "Domain reload (F-12) is covered on Fast DDS only; Cyclone DDS domain reload is not covered.",
-    "ros2-windows and ZIP libraries share the same ROS 2 build line; external echo and rclpy checks prove same-version interop only."
+    "ros2-windows and ZIP libraries share the same ROS 2 build line; external echo and rclpy checks prove same-version interop only.",
+    "Humble and Lyrical Cyclone/Zenoh rclpy Action interop are not covered in the 64-item matrix; actions-unity-jazzy-linux skips Windows EditMode and verifies Mono+IL2CPP Linux Players."
   ],
   "items": [
     { "id": "archive-metadata-humble-windows", "kind": "archive_metadata", "platform": "windows_x86_64", "distro": "humble", "rmw": null, "backend": null, "unityVersion": null, "zipRelativePath": "humble/windows_x86_64/Ros2ForUnity_humble_standalone_windows_x86_64.zip" },
@@ -74,9 +75,17 @@
     { "id": "actions-unity-humble-windows", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "humble", "rmw": "rmw_fastrtps_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "humble/windows_x86_64/Ros2ForUnity_humble_standalone_windows_x86_64.zip" },
     { "id": "actions-unity-jazzy-windows", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "jazzy/windows_x86_64/Ros2ForUnity_jazzy_standalone_windows_x86_64.zip" },
     { "id": "actions-unity-lyrical-windows", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "lyrical", "rmw": "rmw_fastrtps_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "lyrical/windows_x86_64/Ros2ForUnity_lyrical_standalone_windows_x86_64.zip" },
+    { "id": "actions-unity-jazzy-linux", "kind": "unity_actions", "platform": "ubuntu_wsl2_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "jazzy/ubuntu_wsl2_x86_64/Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64.zip" },
+    { "id": "actions-unity-jazzy-win-cyclone", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_cyclonedds_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "jazzy/windows_x86_64/Ros2ForUnity_jazzy_standalone_windows_x86_64.zip" },
+    { "id": "actions-unity-lyrical-win-cyclone", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "lyrical", "rmw": "rmw_cyclonedds_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "lyrical/windows_x86_64/Ros2ForUnity_lyrical_standalone_windows_x86_64.zip" },
+    { "id": "actions-unity-lyrical-win-zenoh", "kind": "unity_actions", "platform": "windows_x86_64", "distro": "lyrical", "rmw": "rmw_zenoh_cpp", "backend": "editor+mono+il2cpp", "unityVersion": "6000.3.14f1", "zipRelativePath": "lyrical/windows_x86_64/Ros2ForUnity_lyrical_standalone_windows_x86_64.zip" },
 
     { "id": "actions-rclpy-humble-windows", "kind": "rclpy_action_interop", "platform": "windows_x86_64", "distro": "humble", "rmw": "rmw_fastrtps_cpp", "backend": "net10.0+rclpy", "unityVersion": null, "zipRelativePath": "humble/windows_x86_64/Ros2ForUnity_humble_standalone_windows_x86_64.zip" },
     { "id": "actions-rclpy-jazzy-windows", "kind": "rclpy_action_interop", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "net10.0+rclpy", "unityVersion": null, "zipRelativePath": "jazzy/windows_x86_64/Ros2ForUnity_jazzy_standalone_windows_x86_64.zip" },
-    { "id": "actions-rclpy-lyrical-windows", "kind": "rclpy_action_interop", "platform": "windows_x86_64", "distro": "lyrical", "rmw": "rmw_fastrtps_cpp", "backend": "net10.0+rclpy", "unityVersion": null, "zipRelativePath": "lyrical/windows_x86_64/Ros2ForUnity_lyrical_standalone_windows_x86_64.zip" }
+    { "id": "actions-rclpy-lyrical-windows", "kind": "rclpy_action_interop", "platform": "windows_x86_64", "distro": "lyrical", "rmw": "rmw_fastrtps_cpp", "backend": "net10.0+rclpy", "unityVersion": null, "zipRelativePath": "lyrical/windows_x86_64/Ros2ForUnity_lyrical_standalone_windows_x86_64.zip" },
+    { "id": "actions-rclpy-jazzy-linux", "kind": "rclpy_action_interop", "platform": "ubuntu_wsl2_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "net8.0+rclpy", "unityVersion": null, "zipRelativePath": "jazzy/ubuntu_wsl2_x86_64/Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64.zip" },
+
+    { "id": "actions-player-rclpy-jazzy-windows", "kind": "player_rclpy_action_interop", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono+il2cpp+rclpy", "unityVersion": "6000.3.14f1", "zipRelativePath": "jazzy/windows_x86_64/Ros2ForUnity_jazzy_standalone_windows_x86_64.zip" },
+    { "id": "actions-player-rclpy-jazzy-linux", "kind": "player_rclpy_action_interop", "platform": "ubuntu_wsl2_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono+il2cpp+rclpy", "unityVersion": "6000.3.14f1", "zipRelativePath": "jazzy/ubuntu_wsl2_x86_64/Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64.zip" }
   ]
 }
