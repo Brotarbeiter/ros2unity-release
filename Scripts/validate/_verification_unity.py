@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 import zipfile
 
 SCRIPTS_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -207,7 +208,9 @@ def run_player_smoke(
     backend = str(item["backend"])
     target = "linux" if item["platform"] == "ubuntu_wsl2_x86_64" else "windows"
     smoke_script = SCRIPTS_ROOT / "smoke" / "smoke_r2fu_windows_player.py"
-    item_scratch = scratch_root / "s" / str(item["id"]) / f"a{attempt_num}"
+    item_scratch = scratch_root / "s" / str(item["id"]) / f"a{attempt_num}-{uuid.uuid4().hex[:8]}"
+    if item_scratch.exists():
+        shutil.rmtree(item_scratch)
     cmd = [
         sys.executable, "-B", "-u", "-X", "utf8", str(smoke_script),
         "--ros-distro", distro,
@@ -218,7 +221,7 @@ def run_player_smoke(
         "--scripting-backend", backend,
         "--rmw-implementation", rmw,
     ]
-    extra_env, unset_env = rmw_env_override(rmw, keep_zenoh_overrides=(rmw == "rmw_zenoh_cpp"))
+    extra_env, unset_env = rmw_env_override(rmw)
     meta: dict[str, object] = {}
     if target == "linux":
         cmd.extend(["--wsl2-distro", wsl2_distro])
@@ -231,7 +234,11 @@ def run_player_smoke(
 
     attempt_dir.mkdir(parents=True, exist_ok=True)
     rc = run_cmd(cmd, attempt_log, cwd=SCRIPTS_ROOT.parent, env=extra_env, unset_env=unset_env)
-    summary_file = next(item_scratch.rglob("validation-summary.json"), None) if item_scratch.exists() else None
+    summaries = sorted(item_scratch.rglob("validation-summary.json")) if item_scratch.exists() else []
+    if len(summaries) > 1:
+        meta["error"] = f"Ambiguous player_smoke summaries found under '{item_scratch}': {[str(p) for p in summaries]}"
+        return (rc if rc != 0 else 4), cmd, meta
+    summary_file = summaries[0] if summaries else None
     if summary_file and summary_file.is_file():
         sdata = json.loads(summary_file.read_text(encoding="utf-8-sig"))
         shutil.copy2(summary_file, attempt_dir / "validation-summary.json")
@@ -451,6 +458,16 @@ def run_f12_item(
                     meta["error"] = rmw_err
                     return (rc if rc != 0 else 2), unity_cmd, meta
             if rc != 0 or obs_rc != 0 or obs_data.get("stage") != "finished" or obs_data.get("maxPublishersAfterReload") != 1:
+                return (rc if rc != 0 else 1), unity_cmd, meta
+            pre_gids = set(obs_data.get("preGids") or [])
+            post_gids = set(obs_data.get("postGids") or [])
+            if (
+                obs_data.get("staleGidSeenAfterReload") is not False
+                or len(pre_gids) != 2
+                or len(post_gids) != 1
+                or bool(pre_gids & post_gids)
+            ):
+                meta["error"] = "F-12 endpoint GID verification failed (stale GID reappeared or missing GIDs)."
                 return (rc if rc != 0 else 1), unity_cmd, meta
             if counts.get("passed") != 1 or counts.get("failed") != 0 or counts.get("skipped") != 0 or counts.get("inconclusive") != 0:
                 return 1, unity_cmd, meta

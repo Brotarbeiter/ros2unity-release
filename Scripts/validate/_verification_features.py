@@ -24,7 +24,14 @@ from _verification_env import (  # noqa: E402
     verify_reported_zip_sha256,
     verify_rmw_in_log_text,
 )
-from _verification_ledger import parse_nunit_xml_counts  # noqa: E402
+from _verification_ledger import parse_nunit_passed_test_names, parse_nunit_xml_counts  # noqa: E402
+
+EXPECTED_ACTIONS_EDITMODE_TESTS = (
+    "Ros2NodeActionSyncAsyncAndCancel",
+    "FixedArraysValidationAndRoundtrip",
+    "WStringsReuseAndEmojiRoundtrip",
+    "WakeSpinInterruptsWaitPromptly",
+)
 from _verification_unity import (  # noqa: E402
     ENV_SCRIPT_NAMES,
     ensure_prepared_host,
@@ -84,6 +91,8 @@ def run_unity_actions_item(
         ]
         rc = run_cmd(em_cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env)
         counts = parse_nunit_xml_counts(xml_path) if xml_path.is_file() else {}
+        passed_names = parse_nunit_passed_test_names(xml_path) if xml_path.is_file() else []
+        missing_tests = [name for name in EXPECTED_ACTIONS_EDITMODE_TESTS if name not in passed_names]
         if em_log.is_file():
             rmw_ok, seen, rmw_err = verify_rmw_in_log_text(em_log.read_text(encoding="utf-8", errors="ignore"), expected_rmw, label=em_log.name)
             if not rmw_ok:
@@ -93,9 +102,10 @@ def run_unity_actions_item(
             or counts.get("failed") != 0
             or counts.get("skipped") != 0
             or counts.get("inconclusive") != 0
-            or counts.get("passed", 0) < 2
+            or counts.get("passed") != len(EXPECTED_ACTIONS_EDITMODE_TESTS)
+            or missing_tests
         ):
-            return (rc if rc != 0 else 1), em_cmd, {"counts": counts}
+            return (rc if rc != 0 else 1), em_cmd, {"counts": counts, "passedTests": passed_names, "missingTests": missing_tests}
         markers_expected = (
             "RV_ACTION_SYNC_PASS", "RV_ACTION_ASYNC_PASS", "RV_ACTION_CANCEL_PASS",
             "RV_ARRAY_WSTRING_PASS", "RV_PLAYER_PROBE_ALL_PASS",

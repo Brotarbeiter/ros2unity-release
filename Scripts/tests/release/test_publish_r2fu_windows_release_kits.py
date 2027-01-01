@@ -240,6 +240,7 @@ class PublishR2FUWindowsReleaseKitTests(unittest.TestCase):
             self.assertEqual(module.main([
                 "--release-tag", self.release_tag,
                 "--artifact-root", str(artifact_root),
+                "--expected-test-source-commit", "release:fixture|r2fu:fixture",
                 "--write-attestation", str(attestation_path),
             ]), 0)
             digests = json.loads(attestation_path.read_text(encoding="utf-8"))["assets"]

@@ -364,6 +364,18 @@ def parse_nunit_xml_counts(xml_path: pathlib.Path) -> dict[str, int]:
     return counts
 
 
+def parse_nunit_passed_test_names(xml_path: pathlib.Path) -> list[str]:
+    """Return leaf names of NUnit test-case elements with result='Passed'."""
+    root = ET.parse(xml_path).getroot()
+    passed: list[str] = []
+    for elem in root.iter("test-case"):
+        if elem.attrib.get("result") == "Passed":
+            full_name = elem.attrib.get("fullname") or elem.attrib.get("name") or ""
+            if full_name:
+                passed.append(full_name.rsplit(".", 1)[-1])
+    return passed
+
+
 def parse_vstest_inner_counts(log_text: str) -> dict[str, int] | None:
     """Parse inner NUnit/VSTest counts (English or German locale) including Assume/Inconclusive lines."""
     match = _VSTEST_SUMMARY_EN_RE.search(log_text) or _VSTEST_SUMMARY_DE_RE.search(log_text)

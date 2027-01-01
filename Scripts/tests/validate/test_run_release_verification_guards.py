@@ -21,6 +21,7 @@ if str(VALIDATE_DIR) not in sys.path:
     sys.path.insert(0, str(VALIDATE_DIR))
 
 import _verification_env as ve  # noqa: E402
+import _verification_features as vf  # noqa: E402
 import _verification_ledger as vl  # noqa: E402
 import _verification_non_unity as vnu  # noqa: E402
 import _verification_unity as vu  # noqa: E402
@@ -274,37 +275,44 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             root = pathlib.Path(directory)
             item = {"id": "smoke-j", "kind": "player_smoke", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono"}
             attempt_dir = root / "att"
-            item_scratch = root / "sc" / "s" / "smoke-j" / "a1"
-            item_scratch.mkdir(parents=True)
-            plog = item_scratch / "unity-player-run.log"
-            plog.write_text("RMW: rmw_cyclonedds_cpp\n", encoding="utf-8")
-            (item_scratch / "validation-summary.json").write_text(json.dumps({
-                "verdict": "PASS", "zipSha256": "b" * 64, "logs": {"unityPlayerRun": str(plog)},
-            }), encoding="utf-8")
-            with mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None), \
-                    mock.patch.object(vu, "run_cmd", return_value=0):
-                rc1, _, m1 = vu.run_player_smoke(
-                    item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
-                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
-                    attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
-                )
+            def write_summary(payload):
+                def _run(cmd, log_path, *, cwd, env=None, unset_env=()):
+                    sc = pathlib.Path(cmd[cmd.index("--scratch-root") + 1])
+                    sc.mkdir(parents=True, exist_ok=True)
+                    plog = sc / "unity-player-run.log"
+                    plog.write_text("RMW: rmw_cyclonedds_cpp\n", encoding="utf-8")
+                    (sc / "validation-summary.json").write_text(json.dumps({**payload, "logs": {"unityPlayerRun": str(plog)}}), encoding="utf-8")
+                    seen_scratches.append(sc)
+                    return 0
+                return _run
+
+            seen_scratches: list[pathlib.Path] = []
+            with mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None):
+                with mock.patch.object(vu, "run_cmd", side_effect=write_summary({"verdict": "PASS", "zipSha256": "b" * 64})):
+                    rc1, _, m1 = vu.run_player_smoke(
+                        item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
+                        scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
+                        attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
+                    )
                 self.assertNotEqual(rc1, 0)
                 self.assertIn("zipSha256 mismatch", m1["error"])
-                (item_scratch / "validation-summary.json").write_text(json.dumps({
-                    "verdict": "PASS", "zipSha256": "a" * 64, "logs": {"unityPlayerRun": str(plog)},
-                }), encoding="utf-8")
-                rc2, _, m2 = vu.run_player_smoke(
-                    item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
-                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
-                    attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
-                )
+                with mock.patch.object(vu, "run_cmd", side_effect=write_summary({"verdict": "PASS", "zipSha256": "a" * 64})):
+                    rc2, _, m2 = vu.run_player_smoke(
+                        item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
+                        scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
+                        attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
+                    )
                 self.assertNotEqual(rc2, 0)
                 self.assertIn("RMW mismatch", m2["error"])
+                self.assertNotEqual(seen_scratches[0], seen_scratches[1])
 
     def test_rmw_env_override_and_pe_unity_version_parser(self) -> None:
         env, unset = ve.rmw_env_override("rmw_fastrtps_cpp")
         self.assertEqual(env, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
         self.assertEqual(set(unset), set(ve.STALE_RMW_ENV_VARS))
+        z_env, z_unset = ve.rmw_env_override("rmw_zenoh_cpp")
+        self.assertEqual(z_env, {"RMW_IMPLEMENTATION": "rmw_zenoh_cpp"})
+        self.assertEqual(set(z_unset), set(ve.STALE_RMW_ENV_VARS))
         merged = ve.apply_env_overrides({"CYCLONEDDS_URI": "file:///bad.xml", "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"}, env, unset)
         self.assertEqual(merged, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
         with tempfile.TemporaryDirectory() as directory:
@@ -365,6 +373,87 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             )
             self.assertEqual(rep["unexpectedAdded"], [])
             self.assertEqual(rep["added"], ["Ros2ForUnity/Plugins/Linux/x86_64/libextra.so"])
+
+    def test_unity_actions_requires_all_four_named_editmode_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            probe_dir = root / "r2fu" / "tests" / "UnityTestHost" / "Probes" / "ReleaseFeatures"
+            probe_dir.mkdir(parents=True)
+            for sub in ("Probe", "Editor"):
+                (root / "sc" / "h" / "jazzy" / "Assets" / sub).mkdir(parents=True)
+            for name in (
+                "R2FU.ReleaseFeatures.EditMode.asmdef",
+                "ReleaseActionWakeEditModeTests.cs",
+                "ReleaseActionPlayerProbe.cs",
+                "ReleaseActionPlayerBuilder.cs",
+            ):
+                (probe_dir / name).write_text("// stub\n", encoding="utf-8")
+            attempt_dir = root / "att"
+            attempt_dir.mkdir()
+            # Only 2 of the 4 expected EditMode tests passed: must fail.
+            (attempt_dir / "EditMode-Actions.xml").write_text(
+                '<test-run total="2" passed="2" failed="0" skipped="0" inconclusive="0">'
+                '<test-case fullname="ReleaseActionWakeEditModeTests.Ros2NodeActionSyncAsyncAndCancel" result="Passed" />'
+                '<test-case fullname="ReleaseActionWakeEditModeTests.WakeSpinInterruptsWaitPromptly" result="Passed" />'
+                '</test-run>',
+                encoding="utf-8",
+            )
+            (attempt_dir / "EditMode-Actions.log").write_text("RMW: rmw_fastrtps_cpp\n", encoding="utf-8")
+            item = {"id": "actions-unity-jazzy-windows", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp"}
+            with mock.patch.object(vf, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
+                    mock.patch.object(vf, "wait_for_idle_toolchain", return_value=None), \
+                    mock.patch.object(vf, "run_cmd", return_value=0):
+                rc, _, meta = vf.run_unity_actions_item(
+                    item, r2fu_root=root / "r2fu", zip_path=root / "z.zip", zip_sha256="a" * 64,
+                    test_source_commit="c1", unity_editor=root / "Unity.exe",
+                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1, attempt_log=attempt_dir / "a.log",
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("FixedArraysValidationAndRoundtrip", meta["missingTests"])
+            self.assertIn("WStringsReuseAndEmojiRoundtrip", meta["missingTests"])
+
+    def test_f12_rejects_stale_or_overlapping_endpoint_gids(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            probe_dir = root / "r2fu" / "tests" / "UnityTestHost" / "Probes" / "DomainReload"
+            probe_dir.mkdir(parents=True)
+            (root / "sc" / "h" / "jazzy" / "Assets" / "Tests" / "EditMode").mkdir(parents=True)
+            (probe_dir / "B6CrossProcessReloadProbe.cs").write_text("// stub\n", encoding="utf-8")
+            (probe_dir / "handshake_observer.py").write_text("# stub\n", encoding="utf-8")
+            attempt_dir = root / "att"
+            attempt_dir.mkdir()
+            signal_dir = root / "sc" / "sig" / "jazzy"
+            (signal_dir / "tmp").mkdir(parents=True)
+            (signal_dir / "observer_ready").write_text("ready", encoding="utf-8")
+            (attempt_dir / "EditMode-F12.xml").write_text(
+                '<test-run total="1" passed="1" failed="0" skipped="0" inconclusive="0" />', encoding="utf-8"
+            )
+            (attempt_dir / "EditMode-F12.log").write_text("RMW: rmw_fastrtps_cpp\n", encoding="utf-8")
+            (attempt_dir / "observer.json").write_text(json.dumps({
+                "stage": "finished", "maxPublishersAfterReload": 1,
+                "preGids": ["aa", "bb"], "postGids": ["aa"], "staleGidSeenAfterReload": True,
+            }), encoding="utf-8")
+            fake_proc = mock.Mock(returncode=0)
+            fake_proc.poll.return_value = 0
+            fake_proc.wait.return_value = 0
+            item = {"id": "f12-jazzy-windows", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp"}
+
+            def fake_popen(*args, **kwargs):
+                signal_dir.mkdir(parents=True, exist_ok=True)
+                (signal_dir / "observer_ready").write_text("ready", encoding="utf-8")
+                return fake_proc
+
+            with mock.patch.object(vu, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
+                    mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None), \
+                    mock.patch.object(vu, "run_cmd", return_value=0), \
+                    mock.patch.object(vu.subprocess, "Popen", side_effect=fake_popen):
+                rc, _, meta = vu.run_f12_item(
+                    item, r2fu_root=root / "r2fu", zip_path=root / "z.zip", zip_sha256="a" * 64,
+                    test_source_commit="c1", unity_editor=root / "Unity.exe",
+                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_log=attempt_dir / "a.log",
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("GID verification failed", meta["error"])
 
 
 if __name__ == "__main__":

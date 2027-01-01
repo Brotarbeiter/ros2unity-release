@@ -372,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_attestation:
         if args.attestation or args.allowed_signers:
             raise SystemExit("--write-attestation is a separate build-side operation.")
+        if not (args.expected_test_source_commit or "").strip():
+            raise SystemExit("--write-attestation requires --expected-test-source-commit.")
     elif not args.attestation or not args.allowed_signers:
         raise SystemExit("Publication requires --attestation and --allowed-signers.")
 
@@ -382,6 +384,14 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(dir=private_root, prefix=".r2fu-release-") as directory:
         snapshot = pathlib.Path(directory)
         signed = None if args.write_attestation else verify_attestation(args, snapshot)
+        if args.write_attestation:
+            expected_test_commit = args.expected_test_source_commit.strip()
+        else:
+            expected_test_commit = require_text(signed, "verificationTestSourceCommit", str(args.attestation))
+            if args.expected_test_source_commit and args.expected_test_source_commit.strip() != expected_test_commit:
+                raise RuntimeError(
+                    "--expected-test-source-commit does not match signed attestation verificationTestSourceCommit."
+                )
         digests = snapshot_artifacts(args.artifact_root, snapshot, lanes)
         if signed is not None and signed.get("assets") != digests:
             raise RuntimeError("Snapshot asset digests do not match the signed attestation.")
@@ -393,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             release_tag=args.release_tag,
             include_jazzy_wsl2=args.include_jazzy_wsl2,
             asset_digests_by_name=digests,
-            expected_test_source_commit=args.expected_test_source_commit,
+            expected_test_source_commit=expected_test_commit,
             require_clean_test_source=True,
         )
         attestation = {
@@ -401,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             "releaseTag": args.release_tag,
             "ros2csSha": artifacts[0].ros2cs_sha,
             "ros2ForUnitySha": artifacts[0].ros2_for_unity_sha,
+            "verificationTestSourceCommit": expected_test_commit,
             "assets": digests,
         }
         if args.write_attestation:

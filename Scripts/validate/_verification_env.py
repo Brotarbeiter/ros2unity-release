@@ -107,15 +107,10 @@ def detect_actual_unity_version(unity_editor: pathlib.Path, *, allow_path_fallba
     return raw.split("_", 1)[0].strip()
 
 
-def rmw_env_override(rmw: str | None, *, keep_zenoh_overrides: bool = False) -> tuple[dict[str, str], tuple[str, ...]]:
-    """Pin RMW_IMPLEMENTATION explicitly and list stale RMW-specific env vars to remove."""
+def rmw_env_override(rmw: str | None) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Pin RMW_IMPLEMENTATION explicitly and always clear inherited RMW-specific env vars."""
     selected = (rmw or "rmw_fastrtps_cpp").strip()
-    unset = (
-        ("CYCLONEDDS_URI",)
-        if keep_zenoh_overrides and selected == "rmw_zenoh_cpp"
-        else STALE_RMW_ENV_VARS
-    )
-    return {"RMW_IMPLEMENTATION": selected}, unset
+    return {"RMW_IMPLEMENTATION": selected}, STALE_RMW_ENV_VARS
 
 
 def apply_env_overrides(

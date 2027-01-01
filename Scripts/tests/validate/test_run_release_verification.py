@@ -204,7 +204,11 @@ class ReleaseVerificationTests(unittest.TestCase):
             ledger_path = artifacts / "evidence" / vl.DEFAULT_LEDGER_FILENAME
             ledger_path.unlink()
             with self.assertRaisesRegex(RuntimeError, "Verification results file not found"):
-                pub.main(["--artifact-root", str(artifacts), "--release-tag", "v1.3.0", "--write-attestation", str(att)])
+                pub.main([
+                    "--artifact-root", str(artifacts), "--release-tag", "v1.3.0",
+                    "--expected-test-source-commit", "release:fixture|r2fu:fixture",
+                    "--write-attestation", str(att),
+                ])
             self.assertFalse(att.exists())
 
             # Write ledger with one failed item; must still refuse.
@@ -213,7 +217,11 @@ class ReleaseVerificationTests(unittest.TestCase):
             data["items"]["smoke-jazzy-win-cyclone-mono"]["status"] = "FAIL"
             ledger_path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "smoke-jazzy-win-cyclone-mono: recorded status is FAIL"):
-                pub.main(["--artifact-root", str(artifacts), "--release-tag", "v1.3.0", "--write-attestation", str(att)])
+                pub.main([
+                    "--artifact-root", str(artifacts), "--release-tag", "v1.3.0",
+                    "--expected-test-source-commit", "release:fixture|r2fu:fixture",
+                    "--write-attestation", str(att),
+                ])
             self.assertFalse(att.exists())
 
             # Tamper hash binding in ledger; must still refuse.
@@ -222,7 +230,23 @@ class ReleaseVerificationTests(unittest.TestCase):
             data["items"]["smoke-humble-win-fastdds-mono"]["zipSha256"] = "0" * 64
             ledger_path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "smoke-humble-win-fastdds-mono: ZIP SHA-256 mismatch"):
+                pub.main([
+                    "--artifact-root", str(artifacts), "--release-tag", "v1.3.0",
+                    "--expected-test-source-commit", "release:fixture|r2fu:fixture",
+                    "--write-attestation", str(att),
+                ])
+            self.assertFalse(att.exists())
+
+            # Missing --expected-test-source-commit or mismatched clean commit must refuse.
+            write_passing_verification_ledger(artifacts, release_tag="v1.3.0")
+            with self.assertRaisesRegex(SystemExit, "requires --expected-test-source-commit"):
                 pub.main(["--artifact-root", str(artifacts), "--release-tag", "v1.3.0", "--write-attestation", str(att)])
+            with self.assertRaisesRegex(RuntimeError, "testSourceCommit mismatch"):
+                pub.main([
+                    "--artifact-root", str(artifacts), "--release-tag", "v1.3.0",
+                    "--expected-test-source-commit", "release:other|r2fu:other",
+                    "--write-attestation", str(att),
+                ])
             self.assertFalse(att.exists())
 
     def test_runner_worker_is_tracked_and_wait_times_out(self) -> None:
