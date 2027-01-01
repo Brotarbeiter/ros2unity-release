@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import pathlib
+import shutil
 import subprocess
 import sys
 import traceback
@@ -16,11 +17,10 @@ import traceback
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 SCRIPTS_ROOT = SCRIPT_DIR.parent
 WORKSPACE_ROOT = SCRIPTS_ROOT.parent
-for _p in (str(SCRIPT_DIR), str(SCRIPTS_ROOT / "smoke")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-from _smoke_editor_helpers import unity_version as detect_unity_version  # noqa: E402
+from _verification_env import RunnerOverlapWatcher, detect_actual_unity_version  # noqa: E402
 from _verification_features import run_rclpy_action_interop, run_unity_actions_item  # noqa: E402
 from _verification_ledger import (  # noqa: E402
     DEFAULT_LEDGER_FILENAME,
@@ -36,12 +36,7 @@ from _verification_ledger import (  # noqa: E402
     verify_ledger,
 )
 from _verification_non_unity import run_non_unity_check  # noqa: E402
-from _verification_unity import (  # noqa: E402
-    RunnerOverlapWatcher,
-    run_f12_item,
-    run_player_smoke,
-    run_unity_host_item,
-)
+from _verification_unity import run_f12_item, run_player_smoke, run_unity_host_item  # noqa: E402
 
 NON_UNITY_KINDS = {
     "archive_metadata", "inventory_diff", "openssl", "native_load", "kit_gate", "linux_closure_rpath",
@@ -103,6 +98,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--previous-linux-zip-sha256", default=None, help="Trusted SHA-256 for --previous-linux-zip.")
     parser.add_argument("--wsl2-distro", default="Ubuntu")
     parser.add_argument("--zenoh-port", type=int, default=None)
+    parser.add_argument("--expected-test-source-commit", default=None, help="Override expected testSourceCommit for --check-only and ledger verification.")
     parser.add_argument("--only", action="append", default=[], help="Matrix item id (repeatable or comma-separated).")
     parser.add_argument("--skip", action="append", default=[], help="Explicit skip '<id>:<reason>'.")
     parser.add_argument("--resume", action="store_true", help="Skip PASS items matching current ZIP SHA-256 and test commit.")
@@ -147,16 +143,20 @@ def _dispatch_item(
     editor = _select_editor(item, args)
     if kind in NON_UNITY_KINDS:
         detail = run_non_unity_check(
-            item, release_tag=args.release_tag, artifact_root=args.artifact_root, r2fu_root=args.r2fu_root,
-            ros2_windows_root=args.ros2_windows_root, baseline_config=args.baseline_config,
+            item, release_tag=args.release_tag, artifact_root=args.artifact_root, zip_path=zip_path,
+            r2fu_root=args.r2fu_root, ros2_windows_root=args.ros2_windows_root, baseline_config=args.baseline_config,
             previous_linux_zip=args.previous_linux_zip, previous_linux_zip_sha256=args.previous_linux_zip_sha256,
             wsl2_distro=args.wsl2_distro, log_path=attempt_log,
         )
+        if kind == "archive_metadata" and str(detail.get("sha256") or "").lower() != zip_sha.lower():
+            return 4, [f"non_unity:{kind}:{item['id']}"], {**detail, "error": "archive_metadata SHA-256 diverged from snapshot."}
+        if kind == "kit_gate" and str(detail.get("kitSha256") or "").lower() != zip_sha.lower():
+            return 4, [f"non_unity:{kind}:{item['id']}"], {**detail, "error": "kit_gate SHA-256 diverged from snapshot."}
         return 0, [f"non_unity:{kind}:{item['id']}"], detail
     if kind == "player_smoke":
         assert editor is not None
         return run_player_smoke(
-            item, zip_path=zip_path, unity_editor=editor, scratch_root=args.scratch_root,
+            item, zip_path=zip_path, zip_sha256=zip_sha, unity_editor=editor, scratch_root=args.scratch_root,
             attempt_dir=attempt_dir, attempt_num=attempt_num, attempt_log=attempt_log,
             ros2_windows_root=args.ros2_windows_root, wsl2_distro=args.wsl2_distro, zenoh_port=args.zenoh_port,
         )
@@ -188,6 +188,21 @@ def _dispatch_item(
     raise ValueError(f"Unsupported matrix item kind: {kind}")
 
 
+def _normalize_args(args: argparse.Namespace) -> None:
+    args.artifact_root = args.artifact_root.resolve()
+    args.r2fu_root = args.r2fu_root.resolve()
+    args.unity_windows_editor = args.unity_windows_editor.resolve()
+    args.unity_host_editor = args.unity_host_editor.resolve()
+    args.evidence_dir = (args.evidence_dir or (args.artifact_root / "evidence")).resolve()
+    args.ledger = (args.ledger or (args.evidence_dir / DEFAULT_LEDGER_FILENAME)).resolve()
+    args.scratch_root = args.scratch_root.resolve()
+    args.matrix = args.matrix.resolve()
+    args.ros2_windows_root = args.ros2_windows_root.resolve()
+    args.baseline_config = args.baseline_config.resolve()
+    if args.previous_linux_zip is not None:
+        args.previous_linux_zip = args.previous_linux_zip.resolve()
+
+
 def _run_one(
     item: dict[str, object],
     args: argparse.Namespace,
@@ -203,24 +218,41 @@ def _run_one(
     attempt_dir = evidence_dir / "items" / item_id / f"attempt-{attempt_num}"
     attempt_log = attempt_dir / f"attempt-{attempt_num}.log"
     editor = _select_editor(item, args)
-    actual_unity = detect_unity_version(editor) if editor is not None else None
+    expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
     started_at = now_iso()
     item_def_sha = item_definition_sha256(item)
+    actual_unity: str | None = None
+    snap_dir = args.scratch_root / "sn" / f"{item_id}-a{attempt_num}"
+    snap_zip = snap_dir / zip_path.name
     print(f"RUN {item_id} (attempt {attempt_num}) | {zip_path.name}", flush=True)
     with RunnerOverlapWatcher() as watcher:
         try:
-            rc, cmd, detail = _dispatch_item(item, args, zip_path, zip_sha, test_commit, attempt_dir, attempt_num, attempt_log)
+            if editor is not None:
+                actual_unity = detect_actual_unity_version(editor)
+                if expected_unity is not None and actual_unity != expected_unity:
+                    raise RuntimeError(f"Unity Editor version mismatch for {item_id}: actual='{actual_unity}', expected='{expected_unity}'.")
+            if snap_dir.exists():
+                shutil.rmtree(snap_dir)
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(zip_path, snap_zip)
+            snap_sha = sha256_file(snap_zip)
+            if snap_sha.lower() != zip_sha.lower():
+                raise RuntimeError(f"Artifact ZIP changed before snapshot for {item_id}: expected={zip_sha}, snapshot={snap_sha}.")
+            rc, cmd, detail = _dispatch_item(item, args, snap_zip, snap_sha, test_commit, attempt_dir, attempt_num, attempt_log)
         except Exception as exc:
             attempt_dir.mkdir(parents=True, exist_ok=True)
             attempt_log.write_text(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}", encoding="utf-8")
             rc, cmd, detail = 1, [f"exception:{item_id}"], {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            if snap_dir.exists():
+                shutil.rmtree(snap_dir, ignore_errors=True)
     finished_at = now_iso()
     status = "PASS" if rc == 0 else "FAIL"
     record_attempt(ledger, item_id, {
         "status": status, "startedAt": started_at, "finishedAt": finished_at, "command": cmd,
         "exitCode": rc, "logPath": str(attempt_log), "attemptDir": str(attempt_dir),
         "zipSha256": zip_sha, "itemDefinitionSha256": item_def_sha,
-        "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
+        "unityVersion": actual_unity, "expectedUnityVersion": expected_unity,
         "rmw": item["rmw"], "testSourceCommit": test_commit,
         "ciOverlapDetected": bool(watcher.seen_pids), "ciRunnerPidsSeen": sorted(watcher.seen_pids),
         "details": detail,
@@ -231,10 +263,9 @@ def _run_one(
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    artifact_root = args.artifact_root.resolve()
-    r2fu_root = args.r2fu_root.resolve()
-    evidence_dir = (args.evidence_dir or (artifact_root / "evidence")).resolve()
-    ledger_path = (args.ledger or (evidence_dir / DEFAULT_LEDGER_FILENAME)).resolve()
+    _normalize_args(args)
+    artifact_root, r2fu_root = args.artifact_root, args.r2fu_root
+    evidence_dir, ledger_path = args.evidence_dir, args.ledger
     matrix_items = load_matrix(args.matrix)
     matrix_by_id = {str(item["id"]): item for item in matrix_items}
 
@@ -252,9 +283,14 @@ def main(argv: list[str] | None = None) -> int:
     ledger = load_ledger(ledger_path, release_tag=args.release_tag, matrix_path=args.matrix)
     if not ledger.get("releaseTag"):
         ledger["releaseTag"] = args.release_tag
+    test_commit = f"release:{git_fingerprint(WORKSPACE_ROOT)}|r2fu:{git_fingerprint(r2fu_root)}"
+    expected_commit = args.expected_test_source_commit or test_commit
 
     if args.check_only:
-        problems = verify_ledger(ledger=ledger, matrix_items=selected, expected_digests_by_zip=expected_digests, release_tag=args.release_tag)
+        problems = verify_ledger(
+            ledger=ledger, matrix_items=selected, expected_digests_by_zip=expected_digests,
+            release_tag=args.release_tag, expected_test_source_commit=expected_commit,
+        )
         if problems:
             print(f"CHECK_ONLY_FAIL ({len(problems)} problem(s)):", file=sys.stderr)
             for p in problems:
@@ -263,14 +299,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"CHECK_ONLY_PASS ({len(selected)} item(s))")
         return 0
 
-    test_commit = f"release:{git_fingerprint(WORKSPACE_ROOT)}|r2fu:{git_fingerprint(r2fu_root)}"
     if args.dry_run:
         print(f"Dry-run release verification plan: tag={args.release_tag} items={len(selected)} testSourceCommit={test_commit}")
         for item in selected:
             rel = str(item["zipRelativePath"]).replace("\\", "/")
             sha = expected_digests.get(rel, "MISSING_ZIP")
             editor = _select_editor(item, args)
-            actual = detect_unity_version(editor) if editor is not None else "none"
+            actual = detect_actual_unity_version(editor, allow_path_fallback=True) if editor is not None else "none"
+            expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
             skip_note = f" SKIP({skips[str(item['id'])]})" if str(item["id"]) in skips else ""
             resume_note = (
                 " RESUME_SKIP"
@@ -278,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
                     ledger, str(item["id"]), expected_zip_sha256=sha,
                     expected_test_source_commit=test_commit,
                     expected_item_def_sha256=item_definition_sha256(item),
+                    expected_unity_version=expected_unity,
                 )
                 else ""
             )
@@ -291,14 +328,15 @@ def main(argv: list[str] | None = None) -> int:
         zip_path = artifact_root / pathlib.PurePosixPath(rel)
         zip_sha = expected_digests.get(rel, "")
         editor = _select_editor(item, args)
-        actual_unity = detect_unity_version(editor) if editor is not None else None
+        actual_unity = detect_actual_unity_version(editor, allow_path_fallback=True) if editor is not None else None
+        expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
         item_def_sha = item_definition_sha256(item)
         if item_id in skips:
             record_attempt(ledger, item_id, {
                 "status": "SKIP", "skipReason": skips[item_id], "startedAt": now_iso(), "finishedAt": now_iso(),
                 "command": [], "exitCode": 0, "logPath": None, "zipSha256": zip_sha or None,
                 "itemDefinitionSha256": item_def_sha,
-                "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
+                "unityVersion": actual_unity, "expectedUnityVersion": expected_unity,
                 "rmw": item["rmw"], "testSourceCommit": test_commit,
             })
             save_ledger(ledger_path, ledger)
@@ -309,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 "status": "FAIL", "error": f"Missing artifact ZIP: {zip_path}", "startedAt": now_iso(), "finishedAt": now_iso(),
                 "command": [], "exitCode": 2, "logPath": None, "zipSha256": None,
                 "itemDefinitionSha256": item_def_sha,
-                "unityVersion": actual_unity, "expectedUnityVersion": item["unityVersion"],
+                "unityVersion": actual_unity, "expectedUnityVersion": expected_unity,
                 "rmw": item["rmw"], "testSourceCommit": test_commit,
             })
             save_ledger(ledger_path, ledger)
@@ -319,8 +357,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.resume and can_resume_item(
             ledger, item_id, expected_zip_sha256=zip_sha,
             expected_test_source_commit=test_commit, expected_item_def_sha256=item_def_sha,
+            expected_unity_version=expected_unity,
         ):
-            print(f"RESUME_SKIP {item_id} (PASS matches zipSha256, testSourceCommit & itemDef)", flush=True)
+            print(f"RESUME_SKIP {item_id} (PASS matches zipSha256, testSourceCommit, itemDef & unityVersion)", flush=True)
             continue
         if not _run_one(item, args, zip_path, zip_sha, evidence_dir, ledger, test_commit):
             any_failed = True
@@ -328,7 +367,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.no_check_after and only_ids:
         return 1 if any_failed else 0
-    problems = verify_ledger(ledger=ledger, matrix_items=matrix_items, expected_digests_by_zip=expected_digests, release_tag=args.release_tag)
+    problems = verify_ledger(
+        ledger=ledger, matrix_items=matrix_items, expected_digests_by_zip=expected_digests,
+        release_tag=args.release_tag, expected_test_source_commit=expected_commit,
+    )
     if problems:
         print(f"VERIFICATION_INCOMPLETE ({len(problems)} problem(s)):", file=sys.stderr)
         for p in problems:

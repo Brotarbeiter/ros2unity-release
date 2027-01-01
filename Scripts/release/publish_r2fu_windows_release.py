@@ -354,6 +354,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Verification ledger JSON produced by run_release_verification.py "
         f"(defaults to <artifact-root>/evidence/{DEFAULT_LEDGER_FILENAME}).",
     )
+    parser.add_argument(
+        "--expected-test-source-commit",
+        default=None,
+        help="Optional exact testSourceCommit required in every PASS ledger entry.",
+    )
     return parser.parse_args(argv)
 
 
@@ -388,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
             release_tag=args.release_tag,
             include_jazzy_wsl2=args.include_jazzy_wsl2,
             asset_digests_by_name=digests,
+            expected_test_source_commit=args.expected_test_source_commit,
+            require_clean_test_source=True,
         )
         attestation = {
             "repository": args.repo,

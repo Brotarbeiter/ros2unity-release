@@ -21,6 +21,7 @@ for _p in (str(VALIDATE_DIR), str(RELEASE_TEST_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import _verification_env as ve  # noqa: E402
 import _verification_ledger as vl  # noqa: E402
 import _verification_unity as vu  # noqa: E402
 import run_release_verification as rv  # noqa: E402
@@ -101,8 +102,21 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.assertTrue(any("SKIP entry ZIP SHA-256 mismatch" in p for p in problems))
 
         # Explained skip bound to current zipSha256 and item definition accepted when other item matches hash.
-        vl.record_attempt(ledger, "item-b", {"status": "SKIP", "skipReason": "Hardware unavailable", "zipSha256": "1" * 64, "itemDefinitionSha256": def_b})
-        problems = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
+        vl.record_attempt(ledger, "item-b", {
+            "status": "SKIP", "skipReason": "Hardware unavailable",
+            "zipSha256": "1" * 64, "itemDefinitionSha256": def_b,
+        })
+        problems = vl.verify_ledger(
+            ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1"
+        )
+        # Note: item-a has no exitCode: 0 in the minimal dict above, verify full contract below.
+        vl.record_attempt(ledger, "item-a", {
+            "status": "PASS", "exitCode": 0, "zipSha256": "1" * 64,
+            "itemDefinitionSha256": def_a, "testSourceCommit": "c1",
+        })
+        problems = vl.verify_ledger(
+            ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1"
+        )
         self.assertEqual(problems, [])
 
     def test_resume_and_failure_history_preservation(self) -> None:
@@ -212,12 +226,12 @@ class ReleaseVerificationTests(unittest.TestCase):
             self.assertFalse(att.exists())
 
     def test_runner_worker_is_tracked_and_wait_times_out(self) -> None:
-        self.assertIn("Runner.Worker.exe", vu.FOREIGN_PROC_NAMES)
-        with mock.patch.object(vu, "list_active_processes", return_value=[("Runner.Worker.exe", "1234")]), \
-                mock.patch.object(vu.os, "name", "nt"), \
-                mock.patch.object(vu.time, "sleep", return_value=None):
+        self.assertIn("Runner.Worker.exe", ve.FOREIGN_PROC_NAMES)
+        with mock.patch.object(ve, "list_active_processes", return_value=[("Runner.Worker.exe", "1234")]), \
+                mock.patch.object(ve.os, "name", "nt"), \
+                mock.patch.object(ve.time, "sleep", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "Runner.Worker.exe"):
-                vu.wait_for_idle_toolchain(poll_seconds=0.0, max_wait_seconds=0.0)
+                ve.wait_for_idle_toolchain(poll_seconds=0.0, max_wait_seconds=0.0)
 
     def test_attempt_dirs_preserve_logs_and_exceptions_continue(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -250,6 +264,7 @@ class ReleaseVerificationTests(unittest.TestCase):
                 "--ledger", str(ledger_path),
             ]
             with mock.patch.object(rv, "_dispatch_item", side_effect=fake_dispatch), \
+                    mock.patch.object(rv, "detect_actual_unity_version", return_value="6000.0.74f1"), \
                     mock.patch.object(rv, "git_fingerprint", return_value="deadbeef"):
                 rc1 = rv.main(base_args)
                 self.assertEqual(rc1, 1)
@@ -262,8 +277,7 @@ class ReleaseVerificationTests(unittest.TestCase):
             self.assertEqual(len(ledger["items"]["item-a"]["attempts"]), 2)
             self.assertEqual(ledger["items"]["item-a"]["attempts"][0]["status"], "FAIL")
             self.assertEqual(ledger["items"]["item-a"]["attempts"][1]["status"], "PASS")
-            # Actual Unity version recorded from the editor path, not copied from the matrix.
-            self.assertEqual(ledger["items"]["item-b"]["attempts"][0]["unityVersion"], "6000.0.99f1")
+            self.assertEqual(ledger["items"]["item-b"]["attempts"][0]["unityVersion"], "6000.0.74f1")
             self.assertEqual(ledger["items"]["item-b"]["attempts"][0]["expectedUnityVersion"], "6000.0.74f1")
             # Attempt-1 logs must remain intact after attempt-2 ran.
             a1 = root / "ev" / "items" / "item-a" / "attempt-1" / "validation-summary.json"
@@ -306,7 +320,7 @@ class ReleaseVerificationTests(unittest.TestCase):
                     f'skipped="{skipped}" inconclusive="{inconclusive}" />',
                     encoding="utf-8",
                 )
-                with mock.patch.object(vu, "ensure_prepared_host", return_value={}), \
+                with mock.patch.object(vu, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
                         mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None), \
                         mock.patch.object(vu, "run_cmd", return_value=0):
                     rc, _, meta = vu.run_unity_host_item(

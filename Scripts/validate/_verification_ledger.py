@@ -133,18 +133,69 @@ def can_resume_item(
     expected_zip_sha256: str,
     expected_test_source_commit: str,
     expected_item_def_sha256: str | None = None,
+    expected_unity_version: str | None = None,
 ) -> bool:
-    """Resume skips an item only when PASS matches ZIP SHA-256, test commit, and matrix definition."""
+    """Resume skips an item only when PASS matches ZIP, test commit, matrix def, and Unity version."""
     entry = ledger.get("items", {}).get(item_id)
     if not isinstance(entry, dict) or entry.get("status") != "PASS":
         return False
     if expected_item_def_sha256 is not None:
         if str(entry.get("itemDefinitionSha256") or "").lower() != expected_item_def_sha256.lower():
             return False
+    if expected_unity_version is not None:
+        if str(entry.get("unityVersion") or "") != expected_unity_version:
+            return False
+    attempts = entry.get("attempts")
+    if isinstance(attempts, list) and attempts:
+        last = attempts[-1]
+        if not isinstance(last, dict) or last.get("status") != "PASS" or last.get("exitCode") not in (0, None):
+            return False
     return (
         str(entry.get("zipSha256") or "").lower() == expected_zip_sha256.lower()
         and str(entry.get("testSourceCommit") or "") == expected_test_source_commit
     )
+
+
+def _is_dirty_or_unknown_commit(commit: str) -> bool:
+    return not commit or "-dirty-" in commit or "unknown" in commit
+
+
+def _check_last_attempt(
+    item_id: str,
+    entry: dict[str, object],
+    *,
+    status: str,
+    expected_sha: str,
+    expected_def_sha: str,
+    expected_unity: str | None,
+    expected_test_commit: str | None,
+) -> list[str]:
+    problems: list[str] = []
+    attempts = entry.get("attempts")
+    if not isinstance(attempts, list) or not attempts or not isinstance(attempts[-1], dict):
+        return [f"{item_id}: missing or invalid attempts history."]
+    last = attempts[-1]
+    if last.get("status") != status:
+        problems.append(f"{item_id}: summary status '{status}' disagrees with last attempt '{last.get('status')}'.")
+    if str(last.get("zipSha256") or "").lower() != expected_sha.lower():
+        problems.append(f"{item_id}: last attempt ZIP SHA-256 mismatch.")
+    if str(last.get("itemDefinitionSha256") or "").lower() != expected_def_sha:
+        problems.append(f"{item_id}: last attempt matrix item definition mismatch.")
+    if status == "SKIP":
+        if not str(last.get("skipReason") or "").strip():
+            problems.append(f"{item_id}: last SKIP attempt has no reason.")
+        return problems
+    if last.get("exitCode") != 0:
+        problems.append(f"{item_id}: last PASS attempt exitCode is {last.get('exitCode')!r}, expected 0.")
+    if expected_unity is not None and str(last.get("unityVersion") or "") != expected_unity:
+        problems.append(f"{item_id}: last attempt Unity version '{last.get('unityVersion')}' != '{expected_unity}'.")
+    last_commit = str(last.get("testSourceCommit") or "")
+    entry_commit = str(entry.get("testSourceCommit") or "")
+    if last_commit != entry_commit:
+        problems.append(f"{item_id}: summary testSourceCommit disagrees with last attempt.")
+    if expected_test_commit is not None and last_commit != expected_test_commit:
+        problems.append(f"{item_id}: last attempt testSourceCommit mismatch.")
+    return problems
 
 
 def verify_ledger(
@@ -154,6 +205,8 @@ def verify_ledger(
     expected_digests_by_zip: dict[str, str],
     release_tag: str | None = None,
     platforms: set[str] | None = None,
+    expected_test_source_commit: str | None = None,
+    require_clean_test_source: bool = False,
 ) -> list[str]:
     """Return human-readable problems; an empty list means every required item passed or was justified."""
     problems: list[str] = []
@@ -183,6 +236,7 @@ def verify_ledger(
             continue
         expected_def_sha = item_definition_sha256(item)
         recorded_def_sha = str(entry.get("itemDefinitionSha256") or "").lower()
+        expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
         if status == "SKIP":
             reason = str(entry.get("skipReason") or "").strip()
             if not reason:
@@ -200,6 +254,11 @@ def verify_ledger(
                     f"{item_id}: matrix item definition mismatch "
                     f"(recorded={recorded_def_sha or 'missing'}, expected={expected_def_sha})."
                 )
+                continue
+            problems.extend(_check_last_attempt(
+                item_id, entry, status="SKIP", expected_sha=expected_sha,
+                expected_def_sha=expected_def_sha, expected_unity=expected_unity, expected_test_commit=None,
+            ))
             continue
         if status != "PASS":
             problems.append(f"{item_id}: invalid status {status!r}.")
@@ -215,6 +274,31 @@ def verify_ledger(
                 f"{item_id}: matrix item definition mismatch "
                 f"(recorded={recorded_def_sha or 'missing'}, expected={expected_def_sha})."
             )
+            continue
+        if expected_unity is not None and str(entry.get("unityVersion") or "") != expected_unity:
+            problems.append(
+                f"{item_id}: Unity version mismatch "
+                f"(recorded={entry.get('unityVersion') or 'missing'}, expected={expected_unity})."
+            )
+            continue
+        recorded_commit = str(entry.get("testSourceCommit") or "")
+        if not recorded_commit:
+            problems.append(f"{item_id}: missing testSourceCommit.")
+            continue
+        if require_clean_test_source and _is_dirty_or_unknown_commit(recorded_commit):
+            problems.append(f"{item_id}: testSourceCommit is dirty or unknown ({recorded_commit}).")
+            continue
+        if expected_test_source_commit is not None and recorded_commit != expected_test_source_commit:
+            problems.append(
+                f"{item_id}: testSourceCommit mismatch "
+                f"(recorded={recorded_commit}, expected={expected_test_source_commit})."
+            )
+            continue
+        problems.extend(_check_last_attempt(
+            item_id, entry, status="PASS", expected_sha=expected_sha,
+            expected_def_sha=expected_def_sha, expected_unity=expected_unity,
+            expected_test_commit=expected_test_source_commit,
+        ))
     return problems
 
 
@@ -226,6 +310,8 @@ def verify_ledger_for_release(
     include_jazzy_wsl2: bool,
     matrix_path: pathlib.Path = DEFAULT_MATRIX_PATH,
     asset_digests_by_name: dict[str, str] | None = None,
+    expected_test_source_commit: str | None = None,
+    require_clean_test_source: bool = True,
 ) -> None:
     """Fail-closed release gate checking verification completeness and digest bindings."""
     if not ledger_path.is_file():
@@ -255,6 +341,8 @@ def verify_ledger_for_release(
         expected_digests_by_zip=expected_digests,
         release_tag=release_tag,
         platforms=platforms,
+        expected_test_source_commit=expected_test_source_commit,
+        require_clean_test_source=require_clean_test_source,
     )
     if problems:
         raise RuntimeError(

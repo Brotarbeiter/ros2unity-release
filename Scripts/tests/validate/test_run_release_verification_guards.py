@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -18,9 +20,11 @@ VALIDATE_DIR = pathlib.Path(__file__).resolve().parents[2] / "validate"
 if str(VALIDATE_DIR) not in sys.path:
     sys.path.insert(0, str(VALIDATE_DIR))
 
+import _verification_env as ve  # noqa: E402
 import _verification_ledger as vl  # noqa: E402
 import _verification_non_unity as vnu  # noqa: E402
 import _verification_unity as vu  # noqa: E402
+import run_release_verification as rv  # noqa: E402
 
 
 def _mini_matrix() -> list[dict[str, object]]:
@@ -78,10 +82,10 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             zip_path.write_bytes(b"zip")
             calls = 0
 
-            def fake_prepare(cmd, log_path, *, cwd, env=None):
+            def fake_prepare(cmd, log_path, *, cwd, env=None, unset_env=()):
                 nonlocal calls
                 calls += 1
-                (cwd / "test-input.json").write_text(json.dumps({"call": calls}), encoding="utf-8")
+                (cwd / "test-input.json").write_text(json.dumps({"call": calls, "zipSha256": "a" * 64}), encoding="utf-8")
                 return 0
 
             with mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None), \
@@ -90,20 +94,20 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
                     host_template=template, host_dir=host_dir, zip_path=zip_path,
                     zip_sha256="a" * 64, test_source_commit="c1", log_path=root / "p1.log",
                 )
-                self.assertEqual((calls, t1), (1, {"call": 1}))
+                self.assertEqual((calls, t1["call"]), (1, 1))
                 # Same ZIP and test source commit reuses cached host.
                 t2 = vu.ensure_prepared_host(
                     host_template=template, host_dir=host_dir, zip_path=zip_path,
                     zip_sha256="a" * 64, test_source_commit="c1", log_path=root / "p2.log",
                 )
-                self.assertEqual((calls, t2), (1, {"call": 1}))
+                self.assertEqual((calls, t2["call"]), (1, 1))
                 # Changed test source commit with identical ZIP must re-prepare and pick up new files.
                 (template / "marker.txt").write_text("v2\n", encoding="utf-8")
                 t3 = vu.ensure_prepared_host(
                     host_template=template, host_dir=host_dir, zip_path=zip_path,
                     zip_sha256="a" * 64, test_source_commit="c2", log_path=root / "p3.log",
                 )
-                self.assertEqual((calls, t3), (2, {"call": 2}))
+                self.assertEqual((calls, t3["call"]), (2, 2))
                 self.assertEqual((host_dir / "marker.txt").read_text(encoding="utf-8"), "v2\n")
                 stamp = json.loads((host_dir / ".rv-host-stamp.json").read_text(encoding="utf-8"))
                 self.assertEqual(stamp["testSourceCommit"], "c2")
@@ -182,19 +186,21 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             seen_out_dirs: list[pathlib.Path] = []
 
             def make_runner(rc: int, marker: str):
-                def _run(cmd, log_path, *, cwd, env=None):
+                def _run(cmd, log_path, *, cwd, env=None, unset_env=()):
+                    self.assertEqual(env, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
+                    self.assertIn("CYCLONEDDS_URI", unset_env)
                     out_exe = pathlib.Path(cmd[cmd.index("-Output") + 1])
                     out_dir = out_exe.parent
                     seen_out_dirs.append(out_dir)
                     out_dir.mkdir(parents=True, exist_ok=True)
                     (out_dir / "build.log").write_text(f"build-{marker}", encoding="utf-8")
                     (out_dir / "summary.json").write_text(json.dumps({"marker": marker}), encoding="utf-8")
-                    (out_dir / "player-1.log").write_text(f"player-{marker}", encoding="utf-8")
+                    (out_dir / "player-1.log").write_text(f"player-{marker}\nRMW: rmw_fastrtps_cpp\n", encoding="utf-8")
                     return rc
                 return _run
 
             a1, a2 = root / "ev" / "attempt-1", root / "ev" / "attempt-2"
-            with mock.patch.object(vu, "ensure_prepared_host", return_value={}), \
+            with mock.patch.object(vu, "ensure_prepared_host", return_value={"zipSha256": "a" * 64}), \
                     mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None):
                 with mock.patch.object(vu, "run_cmd", side_effect=make_runner(1, "fail1")):
                     rc1, _, meta1 = vu.run_unity_host_item(
@@ -214,10 +220,151 @@ class ReleaseVerificationGuardTests(unittest.TestCase):
             self.assertTrue(seen_out_dirs[1].as_posix().endswith("p/jazzy/il2cpp/a2"))
             self.assertEqual(len(meta1["archivedPlayerLogs"]), 3)
             self.assertEqual(len(meta2["archivedPlayerLogs"]), 3)
-            self.assertEqual((a1 / "player-artifacts" / "player-1.log").read_text(encoding="utf-8"), "player-fail1")
+            self.assertIn("player-fail1", (a1 / "player-artifacts" / "player-1.log").read_text(encoding="utf-8"))
             self.assertEqual((a1 / "player-artifacts" / "build.log").read_text(encoding="utf-8"), "build-fail1")
             self.assertEqual(json.loads((a1 / "player-artifacts" / "summary.json").read_text(encoding="utf-8")), {"marker": "fail1"})
-            self.assertEqual((a2 / "player-artifacts" / "player-1.log").read_text(encoding="utf-8"), "player-pass2")
+            self.assertIn("player-pass2", (a2 / "player-artifacts" / "player-1.log").read_text(encoding="utf-8"))
+
+    def test_relative_paths_normalized_and_unity_version_enforced(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            zp = root / "jazzy" / "a.zip"
+            zp.parent.mkdir(parents=True)
+            zp.write_bytes(b"zipdata")
+            matrix = _mini_matrix()
+            matrix_path = root / "matrix.json"
+            matrix_path.write_text(json.dumps({"items": matrix}), encoding="utf-8")
+            seen: list[tuple[pathlib.Path, pathlib.Path, pathlib.Path]] = []
+
+            def fake_dispatch(item, args, zip_path, zip_sha, test_commit, attempt_dir, attempt_num, attempt_log):
+                seen.append((args.scratch_root, zip_path, attempt_dir))
+                return 0, ["fake"], {"ok": True}
+
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                argv = [
+                    "--release-tag", "v1.3.0-rc.1",
+                    "--artifact-root", ".",
+                    "--r2fu-root", ".",
+                    "--scratch-root", ".\\.build\\rv",
+                    "--matrix", "matrix.json",
+                    "--unity-windows-editor", "u0.exe",
+                    "--unity-host-editor", "u6.exe",
+                ]
+                with mock.patch.object(rv, "_dispatch_item", side_effect=fake_dispatch), \
+                        mock.patch.object(rv, "detect_actual_unity_version", return_value="6000.0.99f1"), \
+                        mock.patch.object(rv, "git_fingerprint", return_value="deadbeef"):
+                    rc = rv.main(argv)
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(seen), 1)
+                self.assertTrue(seen[0][0].is_absolute())
+                self.assertTrue(seen[0][1].is_absolute())
+                self.assertTrue(seen[0][2].is_absolute())
+                self.assertIn("/sn/", seen[0][1].as_posix())
+                self.assertFalse(seen[0][1].exists())
+                ledger = json.loads((root / "evidence" / "verification-ledger.json").read_text(encoding="utf-8"))
+                self.assertEqual(ledger["items"]["item-b"]["status"], "FAIL")
+                self.assertIn("Unity Editor version mismatch", ledger["items"]["item-b"]["attempts"][0]["details"]["error"])
+            finally:
+                os.chdir(old_cwd)
+
+    def test_player_smoke_rejects_zip_hash_and_rmw_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            item = {"id": "smoke-j", "kind": "player_smoke", "platform": "windows_x86_64", "distro": "jazzy", "rmw": "rmw_fastrtps_cpp", "backend": "mono"}
+            attempt_dir = root / "att"
+            item_scratch = root / "sc" / "s" / "smoke-j" / "a1"
+            item_scratch.mkdir(parents=True)
+            plog = item_scratch / "unity-player-run.log"
+            plog.write_text("RMW: rmw_cyclonedds_cpp\n", encoding="utf-8")
+            (item_scratch / "validation-summary.json").write_text(json.dumps({
+                "verdict": "PASS", "zipSha256": "b" * 64, "logs": {"unityPlayerRun": str(plog)},
+            }), encoding="utf-8")
+            with mock.patch.object(vu, "wait_for_idle_toolchain", return_value=None), \
+                    mock.patch.object(vu, "run_cmd", return_value=0):
+                rc1, _, m1 = vu.run_player_smoke(
+                    item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
+                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
+                    attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
+                )
+                self.assertNotEqual(rc1, 0)
+                self.assertIn("zipSha256 mismatch", m1["error"])
+                (item_scratch / "validation-summary.json").write_text(json.dumps({
+                    "verdict": "PASS", "zipSha256": "a" * 64, "logs": {"unityPlayerRun": str(plog)},
+                }), encoding="utf-8")
+                rc2, _, m2 = vu.run_player_smoke(
+                    item, zip_path=root / "z.zip", zip_sha256="a" * 64, unity_editor=root / "Unity.exe",
+                    scratch_root=root / "sc", attempt_dir=attempt_dir, attempt_num=1,
+                    attempt_log=attempt_dir / "a.log", ros2_windows_root=root, wsl2_distro="Ubuntu", zenoh_port=None,
+                )
+                self.assertNotEqual(rc2, 0)
+                self.assertIn("RMW mismatch", m2["error"])
+
+    def test_rmw_env_override_and_pe_unity_version_parser(self) -> None:
+        env, unset = ve.rmw_env_override("rmw_fastrtps_cpp")
+        self.assertEqual(env, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
+        self.assertEqual(set(unset), set(ve.STALE_RMW_ENV_VARS))
+        merged = ve.apply_env_overrides({"CYCLONEDDS_URI": "file:///bad.xml", "RMW_IMPLEMENTATION": "rmw_zenoh_cpp"}, env, unset)
+        self.assertEqual(merged, {"RMW_IMPLEMENTATION": "rmw_fastrtps_cpp"})
+        with tempfile.TemporaryDirectory() as directory:
+            exe = pathlib.Path(directory) / "wrong-dir" / "Unity.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"mz")
+            fake_proc = mock.Mock(returncode=0, stdout="6000.3.14f1_d68c3f99a318\n", stderr="")
+            with mock.patch.object(ve.os, "name", "nt"), mock.patch.object(ve.subprocess, "run", return_value=fake_proc):
+                self.assertEqual(ve.detect_actual_unity_version(exe), "6000.3.14f1")
+
+    def test_verify_ledger_checks_test_commit_cleanliness_unity_and_last_attempt(self) -> None:
+        matrix = _mini_matrix()
+        digests = {"jazzy/a.zip": "1" * 64}
+        ledger = vl.empty_ledger("v1.3.0-rc.1", vl.DEFAULT_MATRIX_PATH)
+        for item in matrix:
+            vl.record_attempt(ledger, str(item["id"]), {
+                "status": "PASS", "exitCode": 0, "zipSha256": "1" * 64,
+                "itemDefinitionSha256": vl.item_definition_sha256(item),
+                "unityVersion": item["unityVersion"], "testSourceCommit": "release:aaa-dirty-bbb|r2fu:ccc",
+            })
+        p_dirty = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1", require_clean_test_source=True)
+        self.assertTrue(any("dirty or unknown" in p for p in p_dirty))
+        p_commit = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1", expected_test_source_commit="release:new|r2fu:ccc")
+        self.assertTrue(any("testSourceCommit mismatch" in p for p in p_commit))
+        ledger["items"]["item-b"]["unityVersion"] = "6000.9.0f1"
+        p_unity = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
+        self.assertTrue(any("Unity version mismatch" in p for p in p_unity))
+        ledger["items"]["item-b"]["unityVersion"] = "6000.0.74f1"
+        ledger["items"]["item-b"]["attempts"][-1]["exitCode"] = 1
+        p_last = vl.verify_ledger(ledger=ledger, matrix_items=matrix, expected_digests_by_zip=digests, release_tag="v1.3.0-rc.1")
+        self.assertTrue(any("exitCode is 1" in p for p in p_last))
+
+    def test_linux_inventory_blocks_unexpected_added_so_unless_allowlisted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            prev_lin, cur_lin = root / "prev.zip", root / "cur.zip"
+            with zipfile.ZipFile(prev_lin, "w") as zf:
+                zf.writestr("Ros2ForUnity/Plugins/Linux/x86_64/libfoo.so", b"so")
+            with zipfile.ZipFile(cur_lin, "w") as zf:
+                zf.writestr("Ros2ForUnity/Plugins/Linux/x86_64/libfoo.so", b"so")
+                zf.writestr("Ros2ForUnity/Plugins/Linux/x86_64/libextra.so", b"extra")
+            lin_sha = hashlib.sha256(prev_lin.read_bytes()).hexdigest()
+            lin_item = {"id": "inv-lin", "distro": "jazzy", "platform": "ubuntu_wsl2_x86_64"}
+            cfg_path = root / "baseline.json"
+            cfg_path.write_text(json.dumps({"localDir": "x", "sha256": {}}), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected Linux native inventory delta"):
+                vnu._run_inventory_diff(
+                    lin_item, artifact_root=root, zip_path=cur_lin, baseline_config=cfg_path,
+                    previous_linux_zip=prev_lin, previous_linux_zip_sha256=lin_sha, log_path=root / "l1.log",
+                )
+            cfg_path.write_text(json.dumps({
+                "localDir": "x", "sha256": {},
+                "linuxExpectedAdded": {"jazzy": ["Ros2ForUnity/Plugins/Linux/x86_64/libextra.so"]},
+            }), encoding="utf-8")
+            rep = vnu._run_inventory_diff(
+                lin_item, artifact_root=root, zip_path=cur_lin, baseline_config=cfg_path,
+                previous_linux_zip=prev_lin, previous_linux_zip_sha256=lin_sha, log_path=root / "l2.log",
+            )
+            self.assertEqual(rep["unexpectedAdded"], [])
+            self.assertEqual(rep["added"], ["Ros2ForUnity/Plugins/Linux/x86_64/libextra.so"])
 
 
 if __name__ == "__main__":

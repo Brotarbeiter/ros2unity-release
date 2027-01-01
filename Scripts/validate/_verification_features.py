@@ -18,6 +18,12 @@ import zipfile
 SCRIPTS_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_ROOT / "validate") not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT / "validate"))
+from _verification_env import (  # noqa: E402
+    apply_env_overrides,
+    rmw_env_override,
+    verify_reported_zip_sha256,
+    verify_rmw_in_log_text,
+)
 from _verification_ledger import parse_nunit_xml_counts  # noqa: E402
 from _verification_unity import (  # noqa: E402
     ENV_SCRIPT_NAMES,
@@ -40,15 +46,22 @@ def run_unity_actions_item(
     attempt_num: int,
     attempt_log: pathlib.Path,
 ) -> tuple[int, list[str], dict[str, object]]:
+    r2fu_root, zip_path, unity_editor = r2fu_root.resolve(), zip_path.resolve(), unity_editor.resolve()
+    scratch_root, attempt_dir, attempt_log = scratch_root.resolve(), attempt_dir.resolve(), attempt_log.resolve()
     distro = str(item["distro"])
+    expected_rmw = str(item.get("rmw") or "rmw_fastrtps_cpp")
+    rmw_env, unset_env = rmw_env_override(expected_rmw)
     host_template = r2fu_root / "tests" / "UnityTestHost"
     probe_dir = host_template / "Probes" / "ReleaseFeatures"
     host_dir = scratch_root / "h" / distro
     attempt_dir.mkdir(parents=True, exist_ok=True)
-    ensure_prepared_host(
+    ti = ensure_prepared_host(
         host_template=host_template, host_dir=host_dir, zip_path=zip_path,
         zip_sha256=zip_sha256, test_source_commit=test_source_commit, log_path=attempt_dir / "prepare.log",
     )
+    sha_err = verify_reported_zip_sha256(ti.get("zipSha256"), zip_sha256, label="Unity Actions test-input.json")
+    if sha_err:
+        return 4, [], {"error": sha_err, "testInput": ti}
     copied: list[pathlib.Path] = []
     temp_test_dir = host_dir / "Assets" / "Tests" / "ReleaseFeatures"
     temp_test_dir.mkdir(parents=True, exist_ok=True)
@@ -63,13 +76,18 @@ def run_unity_actions_item(
             copied.append(dst)
         wait_for_idle_toolchain()
         xml_path = attempt_dir / "EditMode-Actions.xml"
+        em_log = attempt_dir / "EditMode-Actions.log"
         em_cmd = [
             str(unity_editor), "-batchmode", "-nographics", "-projectPath", str(host_dir),
             "-runTests", "-testPlatform", "EditMode", "-testFilter", "ReleaseActionWakeEditModeTests",
-            "-testResults", str(xml_path), "-logFile", str(attempt_dir / "EditMode-Actions.log"),
+            "-testResults", str(xml_path), "-logFile", str(em_log),
         ]
-        rc = run_cmd(em_cmd, attempt_log, cwd=host_dir)
+        rc = run_cmd(em_cmd, attempt_log, cwd=host_dir, env=rmw_env, unset_env=unset_env)
         counts = parse_nunit_xml_counts(xml_path) if xml_path.is_file() else {}
+        if em_log.is_file():
+            rmw_ok, seen, rmw_err = verify_rmw_in_log_text(em_log.read_text(encoding="utf-8", errors="ignore"), expected_rmw, label=em_log.name)
+            if not rmw_ok:
+                return (rc if rc != 0 else 2), em_cmd, {"counts": counts, "observedRmw": seen, "error": rmw_err}
         if (
             rc != 0
             or counts.get("failed") != 0
@@ -92,17 +110,21 @@ def run_unity_actions_item(
                 "-rvBuildPath", str(out_exe), "-rvBackend", backend,
                 "-logFile", str(attempt_dir / f"build-{backend}.log"),
             ]
-            brc = run_cmd(b_cmd, attempt_dir / f"build-{backend}-driver.log", cwd=host_dir)
+            brc = run_cmd(b_cmd, attempt_dir / f"build-{backend}-driver.log", cwd=host_dir, env=rmw_env, unset_env=unset_env)
             if brc != 0 or not out_exe.is_file():
                 return (brc if brc != 0 else 1), b_cmd, {"counts": counts, "failedBackend": backend}
             r_log = attempt_dir / f"run-{backend}.log"
             rrc = run_cmd(
                 [str(out_exe), "-batchmode", "-nographics", "-logFile", str(r_log)],
-                attempt_dir / f"run-{backend}-driver.log", cwd=out_exe.parent,
+                attempt_dir / f"run-{backend}-driver.log", cwd=out_exe.parent, env=rmw_env, unset_env=unset_env,
             )
             txt = r_log.read_text(encoding="utf-8", errors="ignore") if r_log.is_file() else ""
+            rmw_ok, seen, rmw_err = verify_rmw_in_log_text(txt, expected_rmw, label=r_log.name)
             found = {m: (m in txt) for m in markers_expected}
-            player_meta[backend] = {"exitCode": rrc, "markers": found}
+            player_meta[backend] = {"exitCode": rrc, "markers": found, "observedRmw": seen}
+            if not rmw_ok:
+                player_meta[backend]["error"] = rmw_err
+                return (rrc if rrc != 0 else 2), b_cmd, {"counts": counts, "players": player_meta}
             if rrc != 0 or not all(found.values()):
                 return (rrc if rrc != 0 else 1), b_cmd, {"counts": counts, "players": player_meta}
         return 0, em_cmd, {"counts": counts, "players": player_meta}
@@ -128,7 +150,11 @@ def run_rclpy_action_interop(
     attempt_num: int,
     attempt_log: pathlib.Path,
 ) -> tuple[int, list[str], dict[str, object]]:
+    r2fu_root, zip_path = r2fu_root.resolve(), zip_path.resolve()
+    scratch_root, attempt_dir, attempt_log = scratch_root.resolve(), attempt_dir.resolve(), attempt_log.resolve()
     distro = str(item["distro"])
+    expected_rmw = str(item.get("rmw") or "rmw_fastrtps_cpp")
+    rmw_env, unset_env = rmw_env_override(expected_rmw)
     interop_src = r2fu_root / "tests" / "UnityTestHost" / "Probes" / "ReleaseFeatures" / "Interop"
     attempt_dir.mkdir(parents=True, exist_ok=True)
     work = scratch_root / "ip" / distro / f"a{attempt_num}"
@@ -168,8 +194,9 @@ def run_rclpy_action_interop(
         "PATH": f"{out_dir};{sys32}",
         "AMENT_PREFIX_PATH": str(ext / "StreamingAssets" / "Ros2ForUnity"),
         "ROS2CS_SKIP_ENV_CHECK": "1",
-        "RMW_IMPLEMENTATION": "rmw_fastrtps_cpp",
+        **rmw_env,
     }
+    py_env = apply_env_overrides(os.environ, rmw_env, unset_env)
     py_script = interop_src / "rclpy_action.py"
     enter_env = SCRIPTS_ROOT / "env" / ENV_SCRIPT_NAMES[distro]
     exe = str(out_dir / "RVInterop.exe")
@@ -181,7 +208,7 @@ def run_rclpy_action_interop(
     with py_log_a.open("w", encoding="utf-8") as plf:
         py_proc = subprocess.Popen(
             [sys.executable, "-B", str(enter_env), "--temp-root", str(work / "ta"), "--quiet", "--", "python", str(py_script), "server", act_a, str(ready_a)],
-            stdout=plf, stderr=subprocess.STDOUT, text=True,
+            env=py_env, stdout=plf, stderr=subprocess.STDOUT, text=True,
         )
         try:
             deadline = time.monotonic() + 60
@@ -191,7 +218,7 @@ def run_rclpy_action_interop(
                 if time.monotonic() > deadline:
                     return 1, build_cmd, {"error": "rclpy server ready timeout"}
                 time.sleep(0.1)
-            rc_cs_a = run_cmd([exe, "client", act_a], cs_log_a, cwd=out_dir, env=cs_env)
+            rc_cs_a = run_cmd([exe, "client", act_a], cs_log_a, cwd=out_dir, env=cs_env, unset_env=unset_env)
             rc_py_a = py_proc.wait(timeout=45)
         finally:
             if py_proc.poll() is None:
@@ -207,7 +234,7 @@ def run_rclpy_action_interop(
     # Direction B: rclpy ActionClient <-> C# ActionServer
     act_b, ready_b = f"/rv_p2c_{distro}_{stamp}", work / "ready_b"
     cs_log_b, py_log_b = attempt_dir / "py-client-cs-server.cs.log", attempt_dir / "py-client-cs-server.py.log"
-    full_cs_env = {**os.environ, **cs_env}
+    full_cs_env = apply_env_overrides(os.environ, cs_env, unset_env)
     with cs_log_b.open("w", encoding="utf-8") as clf:
         cs_proc = subprocess.Popen([exe, "server", act_b, str(ready_b)], cwd=str(out_dir), env=full_cs_env, stdout=clf, stderr=subprocess.STDOUT, text=True)
         try:
@@ -220,7 +247,7 @@ def run_rclpy_action_interop(
                 time.sleep(0.1)
             rc_py_b = run_cmd(
                 [sys.executable, "-B", str(enter_env), "--temp-root", str(work / "tb"), "--quiet", "--", "python", str(py_script), "client", act_b],
-                py_log_b, cwd=SCRIPTS_ROOT.parent,
+                py_log_b, cwd=SCRIPTS_ROOT.parent, env=rmw_env, unset_env=unset_env,
             )
             rc_cs_b = cs_proc.wait(timeout=45)
         finally:
