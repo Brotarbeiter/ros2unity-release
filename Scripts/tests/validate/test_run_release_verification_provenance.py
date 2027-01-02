@@ -121,23 +121,28 @@ class ReleaseVerificationProvenanceTests(unittest.TestCase):
                 "unityVersion": None, "zipRelativePath": "jazzy/a.zip",
             }]
             fake_fail = mock.Mock(returncode=1, stdout="MISSING=example_interfaces.action:example-interfaces\n", stderr="")
+            fake_sub_fail = mock.Mock()
+            fake_sub_fail.run.return_value = fake_fail
             with mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
-                    mock.patch.object(vp.subprocess, "run", return_value=fake_fail):
+                    mock.patch.object(vp, "subprocess", fake_sub_fail):
                 with self.assertRaisesRegex(RuntimeError, "ros-jazzy-example-interfaces"):
                     vp.check_wsl2_rclpy_dependencies(
                         selected_items=items, skips={}, wsl2_distro="Ubuntu", scratch_root=root,
                     )
 
-            with mock.patch.object(vp.subprocess, "run") as mock_run:
+            fake_sub_skip = mock.Mock()
+            with mock.patch.object(vp, "subprocess", fake_sub_skip):
                 vp.check_wsl2_rclpy_dependencies(
                     selected_items=items, skips={"actions-rclpy-jazzy-linux": "no wsl"},
                     wsl2_distro="Ubuntu", scratch_root=root,
                 )
-                mock_run.assert_not_called()
+                fake_sub_skip.run.assert_not_called()
 
             fake_ok = mock.Mock(returncode=0, stdout="OK\n", stderr="")
+            fake_sub_ok = mock.Mock()
+            fake_sub_ok.run.return_value = fake_ok
             with mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
-                    mock.patch.object(vp.subprocess, "run", return_value=fake_ok):
+                    mock.patch.object(vp, "subprocess", fake_sub_ok):
                 vp.check_wsl2_rclpy_dependencies(
                     selected_items=items, skips={}, wsl2_distro="Ubuntu", scratch_root=root,
                 )
@@ -227,24 +232,27 @@ class ReleaseVerificationProvenanceTests(unittest.TestCase):
                 "--resume",
             ]
             # Matching PASS under --resume must NOT invoke WSL2 preflight and must run remaining items.
+            fake_sub_skip = mock.Mock()
             with mock.patch.object(rv, "git_fingerprint", return_value=commit), \
                     mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
-                    mock.patch.object(vp.subprocess, "run") as mock_wsl, \
+                    mock.patch.object(vp, "subprocess", fake_sub_skip), \
                     mock.patch.object(rv, "_dispatch_item", side_effect=fake_dispatch):
                 rc = rv.main(base_argv)
             self.assertEqual(rc, 0)
-            mock_wsl.assert_not_called()
+            fake_sub_skip.run.assert_not_called()
             self.assertEqual(dispatched, ["archive-metadata-jazzy-windows"])
 
             # When commit changes (PASS no longer resumable), --resume MUST run WSL2 preflight and fail fast.
             fake_fail = mock.Mock(returncode=1, stdout="MISSING=example_interfaces.action:example-interfaces\n", stderr="")
+            fake_sub_stale = mock.Mock()
+            fake_sub_stale.run.return_value = fake_fail
             with mock.patch.object(rv, "git_fingerprint", return_value="b" * 40), \
                     mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
-                    mock.patch.object(vp.subprocess, "run", return_value=fake_fail) as mock_wsl_stale, \
+                    mock.patch.object(vp, "subprocess", fake_sub_stale), \
                     mock.patch.object(rv, "_dispatch_item") as mock_dispatch_stale:
                 with self.assertRaisesRegex(RuntimeError, "ros-jazzy-example-interfaces"):
                     rv.main(base_argv)
-            mock_wsl_stale.assert_called_once()
+            fake_sub_stale.run.assert_called_once()
             mock_dispatch_stale.assert_not_called()
 
 
