@@ -174,15 +174,20 @@ class VersionSync:
             return quote_match.group(1), text[quote_match.end() :]
         return "", text
 
-    def detect_r2fu_old_version(self, text: str, path: Path) -> str:
-        """Read the current R2FU release or target prerelease tag from README.md."""
+    def detect_r2fu_release_header(self, text: str, path: Path) -> tuple[str, str]:
+        """Read the primary R2FU release label and tag from README.md."""
         match = re.search(
-            rf"(?:Latest source release|Target source release|Target prerelease)[^:\n]*:\s*\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]",
+            rf"(?i)(?P<label>Latest source release|Target source release|Target prerelease)[^:\n]*:\s*\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]",
             text,
         )
         if not match:
             raise ValueError(f"Cannot detect current R2FU release tag in {self.rel(path)}")
-        return match.group("tag")
+        return match.group("label"), match.group("tag")
+
+    def detect_r2fu_old_version(self, text: str, path: Path) -> str:
+        """Read the current R2FU release or target prerelease tag from README.md."""
+        _, tag = self.detect_r2fu_release_header(text, path)
+        return tag
 
     def detect_ros2cs_old_version(self, text: str, path: Path) -> str:
         """Read the current ros2cs release tag from README.md."""
@@ -280,51 +285,54 @@ class VersionSync:
         self.write_if_changed(path, updated, f"pin R2FU ros2cs dependency to {self.ros2cs_sha}")
 
     def update_r2fu_readme(self) -> None:
-        """Update R2FU release and ros2cs dependency references without touching history."""
+        """Update R2FU release references across both verification and Releases sections without touching history."""
         path = self.r2fu_root / "README.md"
         self.require_file(path)
         text = self.read(path)
         header, body = self.split_leading_header(text)
-        old_r2fu = self.detect_r2fu_old_version(body, path)
+        label, old_r2fu = self.detect_r2fu_release_header(body, path)
+        is_legacy_latest = label.lower() == "latest source release"
         escaped_old = re.escape(old_r2fu)
         old_r2fu_semver = old_r2fu.split("-jazzy-win64-preview.", maxsplit=1)[0]
 
-        body, release_count = re.subn(
-            rf"((?:Latest source release|Target source release|Target prerelease)[^:\n]*:\s*)"
+        target_bullet_re = re.compile(
+            rf"(?i)^(\s*-\s+(?:Latest source release|Target source release|Target prerelease)[^:\n]*:\s*)"
+            rf"\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]"
+            r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/(?P=tag)\)"
+        )
+        wait_clause_re = re.compile(rf"(?i)(\b(?:until|once)\s+)`{RELEASE_TAG_PATTERN}`")
+        planned_bullet_re = re.compile(rf"(?i)^(\s*-\s+Planned\s+)`{RELEASE_TAG_PATTERN}`(\s+artifacts:)")
+        legacy_packaged_re = re.compile(
             rf"\[`{escaped_old}`\]"
             r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"
-            rf"{escaped_old}\)",
-            rf"\g<1>[`{self.r2fu_version}`]"
-            f"(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{self.r2fu_version})",
-            body,
-            count=1,
+            rf"{escaped_old}\)"
         )
-        if release_count != 1:
-            raise ValueError(f"Cannot update R2FU release tag link in {self.rel(path)}: {old_r2fu}")
+        replacement_link = (
+            f"[`{self.r2fu_version}`]"
+            f"(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{self.r2fu_version})"
+        )
 
-        packaged_lines = []
+        release_count = 0
+        updated_lines = []
         for line in body.splitlines(keepends=True):
-            if line.lstrip().startswith("- Latest packaged Windows artifact:"):
-                if f"until `{old_r2fu}`" in line:
-                    line = line.replace(f"until `{old_r2fu}`", f"until `{self.r2fu_version}`")
-                else:
-                    line = re.sub(
-                        rf"\[`{escaped_old}`\]"
-                        r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"
-                        rf"{escaped_old}\)",
-                        f"[`{self.r2fu_version}`]"
-                        f"(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{self.r2fu_version})",
-                        line,
-                        count=1,
-                    )
-            elif line.lstrip().startswith(f"- Planned `{old_r2fu}` artifacts:"):
-                line = line.replace(f"- Planned `{old_r2fu}` artifacts:", f"- Planned `{self.r2fu_version}` artifacts:", 1)
-            packaged_lines.append(line)
-        body = "".join(packaged_lines)
+            line, matched = target_bullet_re.subn(rf"\g<1>{replacement_link}", line, count=1)
+            release_count += matched
+            lowered = line.lstrip().lower()
+            if lowered.startswith(("- latest packaged windows artifact:", "- latest published packaged artifacts:")):
+                if wait_clause_re.search(line):
+                    line = wait_clause_re.sub(rf"\g<1>`{self.r2fu_version}`", line)
+                elif is_legacy_latest:
+                    line = legacy_packaged_re.sub(replacement_link, line, count=1)
+            elif planned_bullet_re.match(line):
+                line = planned_bullet_re.sub(rf"\g<1>`{self.r2fu_version}`\g<2>", line, count=1)
+            updated_lines.append(line)
+        if release_count == 0:
+            raise ValueError(f"Cannot update R2FU release tag link in {self.rel(path)}: {old_r2fu}")
+        body = "".join(updated_lines)
 
         if old_r2fu_semver != old_r2fu:
             body = self.replace_exact(body, old_r2fu_semver, self.r2fu_semver, path, "R2FU semver")
-        if old_r2fu != self.r2fu_version:
+        if is_legacy_latest and old_r2fu != self.r2fu_version:
             body = re.sub(
                 rf"- previous: \[`{RELEASE_TAG_PATTERN}`\]"
                 r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"

@@ -90,7 +90,15 @@ class VersionSyncPrereleaseFormatTests(unittest.TestCase):
             "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0) "
             "until `v1.3.0-rc.1` prerelease validation completes.\n"
             "- Planned `v1.3.0-rc.1` artifacts: Windows and WSL2 ZIPs.\n"
-            "- Windows packaging fix for `v1.2.0`: fixed `v1.1.0` mismatch.\n",
+            "- Windows packaging fix for `v1.2.0`: fixed `v1.1.0` mismatch.\n\n"
+            "## Releases\n\n"
+            "- target prerelease: [`v1.3.0-rc.1`]"
+            "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.3.0-rc.1)\n"
+            "- latest published packaged artifacts: [`v1.2.0`]"
+            "(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0) "
+            "(replaced once `v1.3.0-rc.1` is verified and published)\n"
+            "- Windows typesupport kits (starting with `v1.2.0`): kit ZIPs\n"
+            "- previous: [`v1.2.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0)\n",
             encoding="utf-8",
         )
         (r2fu / "README-WINDOWS.md").write_text(
@@ -143,6 +151,14 @@ class VersionSyncPrereleaseFormatTests(unittest.TestCase):
             self.assertIn("until `v1.3.0-rc.2` prerelease validation completes.", r2fu_readme)
             self.assertIn("- Planned `v1.3.0-rc.2` artifacts:", r2fu_readme)
             self.assertIn("- Windows packaging fix for `v1.2.0`: fixed `v1.1.0` mismatch.", r2fu_readme)
+            self.assertIn("- target prerelease: [`v1.3.0-rc.2`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.3.0-rc.2)", r2fu_readme)
+            self.assertIn(
+                "- latest published packaged artifacts: [`v1.2.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0) "
+                "(replaced once `v1.3.0-rc.2` is verified and published)",
+                r2fu_readme,
+            )
+            self.assertIn("- Windows typesupport kits (starting with `v1.2.0`): kit ZIPs", r2fu_readme)
+            self.assertIn("- previous: [`v1.2.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0)", r2fu_readme)
             self.assertIn("version: " + self.new_sha, r2fu_readme)
 
             r2fu_win = (root / "ros2-for-unity" / "README-WINDOWS.md").read_text(encoding="utf-8")
@@ -184,7 +200,13 @@ class VersionSyncPrereleaseFormatTests(unittest.TestCase):
                 "- Latest packaged Windows artifact: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0) "
                 "until `v1.2.0` release verification completes.\n"
                 "- Planned `v1.2.0` artifacts: ZIPs.\n"
-                "- Windows packaging fix for `v1.2.0`: details.\n",
+                "- Windows packaging fix for `v1.2.0`: details.\n\n"
+                "## Releases\n\n"
+                "- target source release: [`v1.2.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.2.0)\n"
+                "- latest published packaged artifacts: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0) "
+                "(replaced once `v1.2.0` is verified and published)\n"
+                "- Windows typesupport kits (starting with `v1.2.0`): kit ZIPs\n"
+                "- previous: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0)\n",
                 encoding="utf-8",
             )
             sync = MODULE.VersionSync(
@@ -199,9 +221,18 @@ class VersionSyncPrereleaseFormatTests(unittest.TestCase):
             updated = r2fu_readme.read_text(encoding="utf-8")
             self.assertIn("- Updated release references to v1.2.0.", updated)
             self.assertIn("Target source release: [`v1.3.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.3.0)", updated)
+            self.assertIn("(previous: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0))", updated)
             self.assertIn("until `v1.3.0` release verification completes.", updated)
             self.assertIn("- Planned `v1.3.0` artifacts: ZIPs.", updated)
             self.assertIn("- Windows packaging fix for `v1.2.0`: details.", updated)
+            self.assertIn("- target source release: [`v1.3.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.3.0)", updated)
+            self.assertIn(
+                "- latest published packaged artifacts: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0) "
+                "(replaced once `v1.3.0` is verified and published)",
+                updated,
+            )
+            self.assertIn("- Windows typesupport kits (starting with `v1.2.0`): kit ZIPs", updated)
+            self.assertIn("- previous: [`v1.1.0`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/v1.1.0)", updated)
 
     def test_malformed_modern_r2fu_windows_readme_fails_without_clobbering_stable_release(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
