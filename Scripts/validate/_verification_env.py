@@ -213,3 +213,19 @@ def terminate_process_tree(proc: subprocess.Popen[object]) -> None:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass
+
+
+def finish_interop_server(
+    proc: subprocess.Popen[object], *, client_rc: int, timeout_s: float = 45.0,
+) -> tuple[int, bool]:
+    """Terminate a peer server immediately on client failure; otherwise wait and map timeout to 124."""
+    if client_rc != 0:
+        if proc.poll() is None:
+            terminate_process_tree(proc)
+        rc = proc.returncode
+        return (-1 if rc is None else int(rc)), False
+    try:
+        return int(proc.wait(timeout=timeout_s)), False
+    except subprocess.TimeoutExpired:
+        terminate_process_tree(proc)
+        return 124, True

@@ -91,7 +91,13 @@ Before tagging or building, verify the starting state and stop if anything disag
 
 Keep the canonical checkouts untouched during long builds:
 
-1. Create a `git archive` snapshot of `ros2unity-release` at `<orchestration-sha>` under `.build\` and link `ros2-windows` and `artifacts` into it via directory junctions.
+1. Create a detached git worktree of `ros2unity-release` at `<orchestration-sha>` under `.build\` (do not use `git archive`, because `run_release_verification.py` requires an exact git repository root):
+
+   ```powershell
+   git worktree add --detach .build\<name> <orchestration-sha>
+   ```
+
+   Link `ros2-windows\ros2_{humble,jazzy,lyrical}` and `artifacts\ros2-for-unity` into it via directory junctions (`.gitignore` ignores `/src/`, `/artifacts/*`, and `/ros2-windows/*`, so `git status` stays clean).
 2. Place clean checkouts of `ros2cs` (`<ros2cs-sha>`) and `ros2-for-unity` (`<r2fu-sha>`) inside the snapshot (for example `src\ros2cs` and `src\ros2-for-unity`), and point `src\ros2-for-unity\src\ros2cs` to the snapshot's `ros2cs` checkout.
 3. From the snapshot root, build the three Windows ZIPs **sequentially** (not in parallel) using the distro wrappers so outputs land in the versioned directory:
 

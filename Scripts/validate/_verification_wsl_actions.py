@@ -20,6 +20,7 @@ if str(SCRIPTS_ROOT / "validate") not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT / "validate"))
 from _verification_env import (  # noqa: E402
     STALE_RMW_ENV_VARS,
+    finish_interop_server,
     popen_session_kwargs,
     rmw_env_override,
     terminate_process_tree,
@@ -111,7 +112,7 @@ def validate_linux_log(txt: str) -> str | None:
 
 
 def wait_ready_file(
-    ready_file: pathlib.Path, proc: subprocess.Popen[object], label: str, timeout_s: float = 60.0,
+    ready_file: pathlib.Path, proc: subprocess.Popen[object], label: str, timeout_s: float = 120.0,
 ) -> str | None:
     deadline = time.monotonic() + timeout_s
     while not ready_file.exists():
@@ -305,51 +306,85 @@ def run_rclpy_action_interop_linux(
     py_sh_a = py_script("py_a.sh", "server", act_a, win_to_wsl_path(wsl2_distro, ready_a))
     cs_sh_a = cs_script("cs_a.sh", "client", act_a)
     py_log_a, cs_log_a = attempt_dir / "cs-client-py-server.py.log", attempt_dir / "cs-client-py-server.cs.log"
+    rc_cs_a: int | None = None
+    rc_py_a: int | None = None
+    err_a: str | None = None
+    timed_out_a = False
     with py_log_a.open("w", encoding="utf-8") as plf:
         py_proc = subprocess.Popen(
             ["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, py_sh_a)],
             stdout=plf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs(),
         )
         try:
-            err = wait_ready_file(ready_a, py_proc, "WSL2 rclpy server")
-            if err:
-                return 1, ["wsl.exe", "rclpy_action.py"], {"error": err}
-            rc_cs_a = run_cmd(["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, cs_sh_a)],
-                              cs_log_a, cwd=work, timeout_seconds=90)
-            rc_py_a = py_proc.wait(timeout=45)
+            err_a = wait_ready_file(ready_a, py_proc, "WSL2 rclpy server")
+            if err_a is None:
+                rc_cs_a = run_cmd(["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, cs_sh_a)],
+                                  cs_log_a, cwd=work, timeout_seconds=90)
+                rc_py_a, timed_out_a = finish_interop_server(py_proc, client_rc=rc_cs_a, timeout_s=45.0)
+            else:
+                terminate_process_tree(py_proc)
+                rc_py_a = py_proc.returncode
         finally:
             if py_proc.poll() is None:
                 terminate_process_tree(py_proc)
-    txt_cs_a, txt_py_a = cs_log_a.read_text(encoding="utf-8", errors="ignore"), py_log_a.read_text(encoding="utf-8", errors="ignore")
-    ok_a = (rc_cs_a == 0 and rc_py_a == 0 and "CS_CLIENT_RCLPY_SERVER_ROUNDTRIP_PASS" in txt_cs_a
-            and "CS_CLIENT_RCLPY_SERVER_CANCEL_PASS" in txt_cs_a and "RCLPY_SERVER_DONE" in txt_py_a)
+    txt_cs_a = cs_log_a.read_text(encoding="utf-8", errors="ignore") if cs_log_a.is_file() else ""
+    txt_py_a = py_log_a.read_text(encoding="utf-8", errors="ignore") if py_log_a.is_file() else ""
+    ok_a = (
+        err_a is None and not timed_out_a and rc_cs_a == 0 and rc_py_a == 0
+        and "CS_CLIENT_RCLPY_SERVER_ROUNDTRIP_PASS" in txt_cs_a
+        and "CS_CLIENT_RCLPY_SERVER_CANCEL_PASS" in txt_cs_a and "RCLPY_SERVER_DONE" in txt_py_a
+    )
+    dir_a: dict[str, object] = {
+        "rcCs": rc_cs_a, "rcPy": rc_py_a, "csLog": str(cs_log_a), "pyLog": str(py_log_a), "ok": ok_a,
+    }
+    if timed_out_a:
+        dir_a["serverTimedOut"] = True
+    if err_a is not None:
+        dir_a["error"] = err_a
 
     # Direction B: rclpy client <-> C# server
     act_b, ready_b = f"/rv_lp2c_{distro}_{stamp}", work / "ready_b"
     cs_sh_b = cs_script("cs_b.sh", "server", act_b, win_to_wsl_path(wsl2_distro, ready_b))
     py_sh_b = py_script("py_b.sh", "client", act_b)
     cs_log_b, py_log_b = attempt_dir / "py-client-cs-server.cs.log", attempt_dir / "py-client-cs-server.py.log"
+    rc_cs_b: int | None = None
+    rc_py_b: int | None = None
+    err_b: str | None = None
+    timed_out_b = False
     with cs_log_b.open("w", encoding="utf-8") as clf:
         cs_proc = subprocess.Popen(
             ["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, cs_sh_b)],
             stdout=clf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs(),
         )
         try:
-            err = wait_ready_file(ready_b, cs_proc, "WSL2 C# server", timeout_s=30)
-            if err:
-                return 1, ["wsl.exe", "RVInterop.dll"], {"error": err}
-            rc_py_b = run_cmd(["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, py_sh_b)],
-                              py_log_b, cwd=work, timeout_seconds=90)
-            rc_cs_b = cs_proc.wait(timeout=45)
+            err_b = wait_ready_file(ready_b, cs_proc, "WSL2 C# server", timeout_s=30)
+            if err_b is None:
+                rc_py_b = run_cmd(["wsl.exe", "-d", wsl2_distro, "-e", "bash", win_to_wsl_path(wsl2_distro, py_sh_b)],
+                                  py_log_b, cwd=work, timeout_seconds=90)
+                rc_cs_b, timed_out_b = finish_interop_server(cs_proc, client_rc=rc_py_b, timeout_s=45.0)
+            else:
+                terminate_process_tree(cs_proc)
+                rc_cs_b = cs_proc.returncode
         finally:
             if cs_proc.poll() is None:
                 terminate_process_tree(cs_proc)
-    txt_py_b, txt_cs_b = py_log_b.read_text(encoding="utf-8", errors="ignore"), cs_log_b.read_text(encoding="utf-8", errors="ignore")
-    ok_b = (rc_cs_b == 0 and rc_py_b == 0 and "RCLPY_CLIENT_CS_SERVER_ROUNDTRIP_PASS" in txt_py_b
-            and "RCLPY_CLIENT_CS_SERVER_CANCEL_PASS" in txt_py_b and "CS_SERVER_RCLPY_CLIENT_PASS" in txt_cs_b)
+    txt_py_b = py_log_b.read_text(encoding="utf-8", errors="ignore") if py_log_b.is_file() else ""
+    txt_cs_b = cs_log_b.read_text(encoding="utf-8", errors="ignore") if cs_log_b.is_file() else ""
+    ok_b = (
+        err_b is None and not timed_out_b and rc_cs_b == 0 and rc_py_b == 0
+        and "RCLPY_CLIENT_CS_SERVER_ROUNDTRIP_PASS" in txt_py_b
+        and "RCLPY_CLIENT_CS_SERVER_CANCEL_PASS" in txt_py_b and "CS_SERVER_RCLPY_CLIENT_PASS" in txt_cs_b
+    )
+    dir_b: dict[str, object] = {
+        "rcCs": rc_cs_b, "rcPy": rc_py_b, "csLog": str(cs_log_b), "pyLog": str(py_log_b), "ok": ok_b,
+    }
+    if timed_out_b:
+        dir_b["serverTimedOut"] = True
+    if err_b is not None:
+        dir_b["error"] = err_b
     summary = {
-        "csClientRclpyServer": {"rcCs": rc_cs_a, "rcPy": rc_py_a, "ok": ok_a},
-        "rclpyClientCsServer": {"rcCs": rc_cs_b, "rcPy": rc_py_b, "ok": ok_b},
+        "csClientRclpyServer": dir_a,
+        "rclpyClientCsServer": dir_b,
         "dotnetTfm": "net8.0 (WSL2 SDK)",
     }
     attempt_log.parent.mkdir(parents=True, exist_ok=True)

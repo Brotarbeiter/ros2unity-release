@@ -3,6 +3,7 @@
 /ros2-for-unity/
 /rclnet/
 /zenoh/
+/src/
 
 # Keep directory documentation, ignore nested third-party checkouts.
 /third-party/*

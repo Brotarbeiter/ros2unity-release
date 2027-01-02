@@ -154,16 +154,17 @@ class ReleaseVerificationTests(unittest.TestCase):
             })
             ledger_path = root / "evidence" / "verification-ledger.json"
             vl.save_ledger(ledger_path, ledger)
-            rc = rv.main([
-                "--release-tag", "v1.3.0-rc.1",
-                "--artifact-root", str(root),
-                "--r2fu-root", str(root),
-                "--unity-windows-editor", str(root / "u0.exe"),
-                "--unity-host-editor", str(root / "u6.exe"),
-                "--matrix", str(matrix_path),
-                "--ledger", str(ledger_path),
-                "--check-only",
-            ])
+            with mock.patch.object(rv, "git_fingerprint", return_value="deadbeef"):
+                rc = rv.main([
+                    "--release-tag", "v1.3.0-rc.1",
+                    "--artifact-root", str(root),
+                    "--r2fu-root", str(root),
+                    "--unity-windows-editor", str(root / "u0.exe"),
+                    "--unity-host-editor", str(root / "u6.exe"),
+                    "--matrix", str(matrix_path),
+                    "--ledger", str(ledger_path),
+                    "--check-only",
+                ])
             self.assertEqual(rc, 1)
 
     def test_inner_vstest_counts_english_and_german(self) -> None:
