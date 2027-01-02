@@ -104,6 +104,30 @@ def _expected_digests(matrix_items: list[dict[str, object]], artifact_root: path
     return digests
 
 
+def _can_resume_selected(
+    item: dict[str, object],
+    *,
+    ledger: dict[str, object],
+    expected_digests: dict[str, str],
+    test_commit: str,
+    resume: bool,
+) -> bool:
+    if not resume:
+        return False
+    rel = str(item["zipRelativePath"]).replace("\\", "/")
+    zip_sha = expected_digests.get(rel, "")
+    if not zip_sha:
+        return False
+    expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
+    return can_resume_item(
+        ledger, str(item["id"]),
+        expected_zip_sha256=zip_sha,
+        expected_test_source_commit=test_commit,
+        expected_item_def_sha256=item_definition_sha256(item),
+        expected_unity_version=expected_unity,
+    )
+
+
 def _dispatch_item(
     item: dict[str, object],
     args: argparse.Namespace,
@@ -295,19 +319,26 @@ def main(argv: list[str] | None = None) -> int:
             skip_note = f" SKIP({skips[str(item['id'])]})" if str(item["id"]) in skips else ""
             resume_note = (
                 " RESUME_SKIP"
-                if args.resume and sha != "MISSING_ZIP" and can_resume_item(
-                    ledger, str(item["id"]), expected_zip_sha256=sha,
-                    expected_test_source_commit=test_commit,
-                    expected_item_def_sha256=item_definition_sha256(item),
-                    expected_unity_version=expected_unity,
+                if _can_resume_selected(
+                    item, ledger=ledger, expected_digests=expected_digests,
+                    test_commit=test_commit, resume=args.resume,
                 )
                 else ""
             )
             print(f"  - {item['id']} | {item['kind']} | {item['distro']} | {item['rmw']} | {item['backend']} | unity={actual} | sha={sha[:12]}{skip_note}{resume_note}")
         return 0
 
+    items_to_run = [
+        item for item in selected
+        if str(item["id"]) not in skips
+        and expected_digests.get(str(item["zipRelativePath"]).replace("\\", "/"), "")
+        and not _can_resume_selected(
+            item, ledger=ledger, expected_digests=expected_digests,
+            test_commit=test_commit, resume=args.resume,
+        )
+    ]
     check_wsl2_rclpy_dependencies(
-        selected_items=selected, skips=skips,
+        selected_items=items_to_run, skips=skips,
         wsl2_distro=args.wsl2_distro, scratch_root=args.scratch_root,
     )
 
@@ -344,10 +375,9 @@ def main(argv: list[str] | None = None) -> int:
             any_failed = True
             print(f"FAIL {item_id}: missing ZIP {zip_path}", flush=True)
             continue
-        if args.resume and can_resume_item(
-            ledger, item_id, expected_zip_sha256=zip_sha,
-            expected_test_source_commit=test_commit, expected_item_def_sha256=item_def_sha,
-            expected_unity_version=expected_unity,
+        if _can_resume_selected(
+            item, ledger=ledger, expected_digests=expected_digests,
+            test_commit=test_commit, resume=args.resume,
         ):
             print(f"RESUME_SKIP {item_id} (PASS matches zipSha256, testSourceCommit, itemDef & unityVersion)", flush=True)
             continue

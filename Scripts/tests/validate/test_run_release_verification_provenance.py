@@ -174,6 +174,79 @@ class ReleaseVerificationProvenanceTests(unittest.TestCase):
                 mock_dispatch.assert_not_called()
                 self.assertFalse(ledger_path.exists())
 
+    def test_resume_skips_wsl2_preflight_when_linux_rclpy_item_already_passed(self) -> None:
+        import _verification_ledger as vl
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            zp = root / "jazzy" / "a.zip"
+            zp.parent.mkdir(parents=True)
+            zp.write_bytes(b"zip")
+            digest = vl.sha256_file(zp)
+            matrix = [
+                {
+                    "id": "actions-rclpy-jazzy-linux", "kind": "rclpy_action_interop",
+                    "platform": "ubuntu_wsl2_x86_64", "distro": "jazzy",
+                    "rmw": "rmw_fastrtps_cpp", "backend": "net8.0+rclpy",
+                    "unityVersion": None, "zipRelativePath": "jazzy/a.zip",
+                },
+                {
+                    "id": "archive-metadata-jazzy-windows", "kind": "archive_metadata",
+                    "platform": "windows_x86_64", "distro": "jazzy",
+                    "rmw": None, "backend": None, "unityVersion": None,
+                    "zipRelativePath": "jazzy/a.zip",
+                },
+            ]
+            matrix_path = root / "matrix.json"
+            matrix_path.write_text(json.dumps({"items": matrix}), encoding="utf-8")
+            ledger_path = root / "ev" / "verification-ledger.json"
+            commit = "a" * 40
+            test_source = f"release:{commit}|r2fu:{commit}"
+            ledger = vl.empty_ledger("v1.3.0-rc.2-candidate", matrix_path)
+            vl.record_attempt(ledger, "actions-rclpy-jazzy-linux", {
+                "status": "PASS", "exitCode": 0, "zipSha256": digest,
+                "itemDefinitionSha256": vl.item_definition_sha256(matrix[0]),
+                "unityVersion": None, "testSourceCommit": test_source,
+            })
+            vl.save_ledger(ledger_path, ledger)
+
+            dispatched: list[str] = []
+
+            def fake_dispatch(item, args, zip_path, zip_sha, test_commit, attempt_dir, attempt_num, attempt_log):
+                dispatched.append(str(item["id"]))
+                return 0, ["ok"], {"ok": True}
+
+            base_argv = [
+                "--release-tag", "v1.3.0-rc.2-candidate",
+                "--artifact-root", str(root),
+                "--r2fu-root", str(root),
+                "--unity-windows-editor", str(root / "u0.exe"),
+                "--unity-host-editor", str(root / "u6.exe"),
+                "--matrix", str(matrix_path),
+                "--ledger", str(ledger_path),
+                "--scratch-root", str(root / "sc"),
+                "--resume",
+            ]
+            # Matching PASS under --resume must NOT invoke WSL2 preflight and must run remaining items.
+            with mock.patch.object(rv, "git_fingerprint", return_value=commit), \
+                    mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
+                    mock.patch.object(vp.subprocess, "run") as mock_wsl, \
+                    mock.patch.object(rv, "_dispatch_item", side_effect=fake_dispatch):
+                rc = rv.main(base_argv)
+            self.assertEqual(rc, 0)
+            mock_wsl.assert_not_called()
+            self.assertEqual(dispatched, ["archive-metadata-jazzy-windows"])
+
+            # When commit changes (PASS no longer resumable), --resume MUST run WSL2 preflight and fail fast.
+            fake_fail = mock.Mock(returncode=1, stdout="MISSING=example_interfaces.action:example-interfaces\n", stderr="")
+            with mock.patch.object(rv, "git_fingerprint", return_value="b" * 40), \
+                    mock.patch.object(vp, "win_to_wsl_path", return_value="/tmp/check.sh"), \
+                    mock.patch.object(vp.subprocess, "run", return_value=fake_fail) as mock_wsl_stale, \
+                    mock.patch.object(rv, "_dispatch_item") as mock_dispatch_stale:
+                with self.assertRaisesRegex(RuntimeError, "ros-jazzy-example-interfaces"):
+                    rv.main(base_argv)
+            mock_wsl_stale.assert_called_once()
+            mock_dispatch_stale.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
