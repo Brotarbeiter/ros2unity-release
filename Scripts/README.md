@@ -70,12 +70,15 @@ python .\Scripts\rebuild\rebuild_r2fu_windows_zip.py --ros-distro lyrical --para
 ## Release Gate
 
 Pass `--release-tag` only for a publishable artifact, after both source
-repositories have been merged and tagged. The gate fails before a build unless
-both checked-out `HEAD`s are exactly that tag, both worktrees are clean, and
-`ros2-for-unity\ros2cs.repos` pins the same `ros2cs` commit. After the normal
-validation ladder, it also requires all four packaged metadata files to agree
-on the selected ROS distro, their source SHA, and the release tag. The passed
-identity is recorded in the output manifest.
+repositories have been merged and tagged locally in the isolated build
+checkouts (push those exact annotated tag objects to GitHub only after the
+full verification matrix passes and release publication is confirmed). The
+gate fails before a build unless both checked-out `HEAD`s are exactly that
+tag, both worktrees are clean, and `ros2-for-unity\ros2cs.repos` pins the
+same `ros2cs` commit. After the normal validation ladder, it also requires all
+four packaged metadata files to agree on the selected ROS distro, their source
+SHA, and the release tag. The passed identity is recorded in the output
+manifest.
 
 Use the tagged source checkouts for each rebuild and write the ZIPs and
 sidecars under a versioned candidate directory. Reserve the published

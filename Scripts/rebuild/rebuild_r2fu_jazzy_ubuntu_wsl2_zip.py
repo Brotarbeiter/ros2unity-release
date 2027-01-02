@@ -25,7 +25,7 @@ from r2fu_zip import STREAMING_ASSET_INDEXES, require_streaming_asset_indexes
 from rebuild_r2fu_windows_zip import validate_release_source_identity
 
 
-from _wsl2_build_script import PACKAGE_ZIP_SHELL, build_wsl_script  # noqa: E402
+from _wsl2_build_script import PACKAGE_ZIP_SHELL, SYNC_ROS2CS_SHELL, build_wsl_script  # noqa: E402
 
 DEFAULT_ARTIFACT_BASENAME = "Ros2ForUnity_jazzy_standalone_ubuntu_wsl2_x86_64"
 DEFAULT_PLATFORM = "ubuntu_wsl2_x86_64"
@@ -329,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             clean_workspace=not args.no_clean_workspace,
             skip_tests=args.skip_tests,
             keep_workspace=args.keep_workspace,
+            release_tag=args.release_tag,
         )
         write_lf_script(script_path, script)
         print("Prepared Ubuntu WSL2 artifact rebuild:")
@@ -365,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
             clean_workspace=not args.no_clean_workspace,
             skip_tests=args.skip_tests,
             keep_workspace=args.keep_workspace,
+            release_tag=args.release_tag,
         )
         write_lf_script(script_path, script)
         script_wsl = wsl_path(script_path, distro=args.distro)

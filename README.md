@@ -68,24 +68,19 @@ Before tagging or building, verify the starting state and stop if anything disag
 - If an upstream source repository is already tagged at `<release-tag>`, record its exact commit SHA and never move or re-tag it.
 - No other build, test run, or Unity session is using the workspace. Do not clean existing worktrees or `.build` directories indiscriminately.
 
-### 2. Tag Source Repositories
+### 2. Prepare Source Repositories
 
-`Scripts\release\bump_ros2unity_versions.py` updates version references in **both** `ros2cs` and `ros2-for-unity` and requires `--ros2cs-version` and `--r2fu-version`. Run version updates in two stages so the tagged `ros2cs` commit already carries its own updated version references:
+`Scripts\release\bump_ros2unity_versions.py` updates version references in **both** `ros2cs` and `ros2-for-unity` and requires `--ros2cs-version` and `--r2fu-version`. Run version updates in two stages so the `ros2cs` commit pinned by `ros2-for-unity` already carries its own updated version references. Do **not** push `<release-tag>` to GitHub yet; create the annotated tag locally inside the isolated build checkouts in Section 3 and push that exact tag object only after verification passes and publication is confirmed:
 
-1. Before tagging `ros2cs`, update and merge `ros2cs` version references and all release changes into `ros2cs` `main` using merge commits (never squash a PR whose commit SHA will be pinned).
-2. If `<release-tag>` does not yet exist on `ros2cs`, create and push annotated tag `<release-tag>` on the selected commit; if it already exists, skip tag creation and never move or re-tag it. Record `<ros2cs-sha>`.
-3. If `ros2-for-unity` version references or `ros2cs.repos` still need updating, preview and apply with all required flags, then merge the resulting `ros2-for-unity` PR via merge commit:
+1. Update and merge `ros2cs` version references and all release changes into `ros2cs` `main` using merge commits (never squash a PR whose commit SHA will be pinned). Confirm `ros2cs` `main` CI is green and record `<ros2cs-sha>` (if `<release-tag>` already exists on remote `ros2cs`, record its existing commit SHA and never move or re-tag it).
+2. If `ros2-for-unity` version references or `ros2cs.repos` still need updating, preview and apply with all required flags, then merge the resulting `ros2-for-unity` PR via merge commit:
 
    ```powershell
    python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version <release-tag> --r2fu-version <release-tag> --ros2cs-sha <ros2cs-sha> --dry-run
    python .\Scripts\release\bump_ros2unity_versions.py --ros2cs-version <release-tag> --r2fu-version <release-tag> --ros2cs-sha <ros2cs-sha>
    ```
 
-4. Confirm `ros2-for-unity` `main` CI is green and `ros2cs.repos` pins `<ros2cs-sha>`.
-5. If `<release-tag>` does not yet exist on `ros2-for-unity`, create and push annotated tag `<release-tag>` on `ros2-for-unity` `main`; if it already exists, skip creation and never move it. Record `<r2fu-sha>`.
-6. Before starting builds, verify both remote tags resolve to the expected commits:
-   - Remote `ros2cs` `<release-tag>` SHA == `<ros2cs-sha>` == `ros2-for-unity\ros2cs.repos` pin
-   - Remote `ros2-for-unity` `<release-tag>` SHA == `<r2fu-sha>`
+3. Confirm `ros2-for-unity` `main` CI is green and `ros2cs.repos` pins `<ros2cs-sha>`. Record `<r2fu-sha>` (if `<release-tag>` already exists on remote `ros2-for-unity`, record its existing commit SHA and never move or re-tag it).
 
 ### 3. Build Release ZIPs in an Isolated Snapshot
 
@@ -98,8 +93,19 @@ Keep the canonical checkouts untouched during long builds:
    ```
 
    Link `ros2-windows\ros2_{humble,jazzy,lyrical}` and `artifacts\ros2-for-unity` into it via directory junctions (`.gitignore` ignores `/src/`, `/artifacts/*`, and `/ros2-windows/*`, so `git status` stays clean).
-2. Place clean checkouts of `ros2cs` (`<ros2cs-sha>`) and `ros2-for-unity` (`<r2fu-sha>`) inside the snapshot (for example `src\ros2cs` and `src\ros2-for-unity`), and point `src\ros2-for-unity\src\ros2cs` to the snapshot's `ros2cs` checkout.
-3. From the snapshot root, build the three Windows ZIPs **sequentially** (not in parallel) using the distro wrappers so outputs land in the versioned directory:
+2. Place clean independent clones of `ros2cs` (`<ros2cs-sha>`) and `ros2-for-unity` (`<r2fu-sha>`) inside the snapshot (for example `src\ros2cs` and `src\ros2-for-unity`, with `origin` pointing to `https://github.com/Brotarbeiter/<repo>.git`), and point `src\ros2-for-unity\src\ros2cs` to the snapshot's `ros2cs` checkout.
+3. Inside those isolated clones only, create **local** annotated tag `<release-tag>` pointing at `<ros2cs-sha>` and `<r2fu-sha>` (do **not** push either tag yet; if `<release-tag>` already exists remotely, check out that exact tag and never recreate or move it):
+
+   ```powershell
+   git -C .\src\ros2cs tag -a <release-tag> -m "ros2cs <release-tag>"
+   git -C .\src\ros2-for-unity tag -a <release-tag> -m "ROS2 For Unity <release-tag>"
+   ```
+
+   Before starting builds, verify:
+   - `.\src\ros2cs` `HEAD` and local tag `<release-tag>` resolve to `<ros2cs-sha>`, matching `.\src\ros2-for-unity\ros2cs.repos`.
+   - `.\src\ros2-for-unity` `HEAD` and local tag `<release-tag>` resolve to `<r2fu-sha>`.
+   - `git status --short` is empty in the `ros2unity-release` worktree, `.\src\ros2cs`, and `.\src\ros2-for-unity`.
+4. From the snapshot root, build the three Windows ZIPs **sequentially** (not in parallel) using the distro wrappers so outputs land in the versioned directory:
 
    ```powershell
    $releaseRoot = ".\artifacts\ros2-for-unity\<release-tag>"
@@ -110,13 +116,13 @@ Keep the canonical checkouts untouched during long builds:
    - Prefer the distro wrappers over `rebuild_r2fu_windows_release_matrix.py` when targeting a versioned release directory, because the matrix script writes to the unversioned default artifact paths.
    - If Humble fails mid-build, keep the first failure log and try building the failing package in isolation (such as `geometry_msgs`) before retrying the full rebuild; if the isolated build also fails, stop and investigate.
 
-4. Build the Jazzy Ubuntu WSL2 ZIP from the same tagged checkouts into the same versioned root:
+5. Build the Jazzy Ubuntu WSL2 ZIP from the same locally tagged checkouts into the same versioned root:
 
    ```powershell
    python .\Scripts\rebuild\rebuild_r2fu_jazzy_ubuntu_wsl2_zip.py --distro Ubuntu --release-tag <release-tag> --r2fu-root .\src\ros2-for-unity --ros2cs-root .\src\ros2cs --workspace-name r2fu-<release-tag>-jazzy --output-dir "$releaseRoot\jazzy\ubuntu_wsl2_x86_64"
    ```
 
-5. For every build, verify exit code `0`, `0` errors and `0` failures in `ros2cs_tests` and `colcon test-result`, and passing asset sanity checks. Each Windows build also stages and gates `Ros2ForUnity_<distro>_typesupport_kit_windows_x86_64.zip` (plus its `.sha256.txt` and `.manifest.json`) alongside the runtime ZIP; a kit gate failure blocks publishing the runtime ZIP too.
+6. For every build, verify exit code `0`, `0` errors and `0` failures in `ros2cs_tests` and `colcon test-result`, and passing asset sanity checks. Each Windows build also stages and gates `Ros2ForUnity_<distro>_typesupport_kit_windows_x86_64.zip` (plus its `.sha256.txt` and `.manifest.json`) alongside the runtime ZIP; a kit gate failure blocks publishing the runtime ZIP too.
 
 ### 4. Sequential Verification
 
@@ -151,11 +157,22 @@ Key guarantees (see [Scripts/README.md](Scripts/README.md#release-verification-m
   - The local `ros2-windows` installation and packaged ZIP libraries share the same ROS 2 build line, so external `echo` and `rclpy` checks prove **same-version interop only**.
 - Archive logs, summaries, and `verification-ledger.json` into `<artifact-root>\evidence\` and write `INDEX.md` following the previous release's format, including recovery notes and any justified skips.
 
-### 5. Sign and Publish
+### 5. Push Verified Tags, Sign, and Publish
 
-Proceed only after `run_release_verification.py --check-only` passes (zero missing, failed, mismatched, or unexplained-skip items) and both remote tags still resolve to `<ros2cs-sha>` and `<r2fu-sha>`. `publish_r2fu_windows_release.py` re-checks `<artifact-root>\evidence\verification-ledger.json` (or `--verification-results <path>`) both before writing the attestation and before uploading/publishing, alongside its existing OpenSSH signature, remote tag, native load, and kit gates. Run signing and publication from the `ros2unity-release` checkout at `<orchestration-sha>`:
+Proceed only after the full verification matrix passes `run_release_verification.py --check-only` (zero missing, failed, dirty, mismatched, or unexplained-skip items) and publication is explicitly confirmed. `publish_r2fu_windows_release.py` re-checks `<artifact-root>\evidence\verification-ledger.json` (or `--verification-results <path>`) both before writing the attestation and before uploading/publishing, alongside its existing OpenSSH signature, remote tag, native load, and kit gates. Run tag push, signing, and publication from the `ros2unity-release` snapshot/checkout at `<orchestration-sha>`:
 
-1. Generate and sign the release attestation using the local OpenSSH signer (see [OpenSSH/README.md](OpenSSH/README.md)):
+1. Push the exact same local annotated tag objects created in the isolated build clones (`src\ros2cs` and `src\ros2-for-unity`) to `origin` (never recreate or move a tag that already exists remotely):
+
+   ```powershell
+   git -C .\src\ros2cs push origin refs/tags/<release-tag>
+   git -C .\src\ros2-for-unity push origin refs/tags/<release-tag>
+   ```
+
+   Verify that both remote tags resolve to the exact built commits before generating the attestation:
+   - Remote `ros2cs` `<release-tag>` SHA == `<ros2cs-sha>` == `ros2-for-unity\ros2cs.repos` pin
+   - Remote `ros2-for-unity` `<release-tag>` SHA == `<r2fu-sha>`
+
+2. Generate and sign the release attestation using the local OpenSSH signer (see [OpenSSH/README.md](OpenSSH/README.md)):
 
    ```powershell
    $releaseArgs = @("--release-tag", "<release-tag>", "--include-jazzy-wsl2", "--artifact-root", ".\artifacts\ros2-for-unity\<release-tag>")
@@ -169,10 +186,10 @@ Proceed only after `run_release_verification.py --check-only` passes (zero missi
 
    - Never overwrite an existing attestation file; pick a new filename if needed. Regenerate and re-sign if any ZIP or sidecar changes.
    - Never print, copy, commit, or place private signing keys in evidence.
-2. After `--dry-run` succeeds, run the same command without `--dry-run`. The publisher creates a draft release, verifies all 21 uploaded asset digests (4 runtime ZIPs and 3 Windows typesupport kits, 3 files each; 18 without `--include-jazzy-wsl2`) against the attestation, and publishes only after verification passes (suffixed tags such as `-rc.N` are published with `--prerelease` automatically). If it fails mid-way, follow *Recover a Failed Draft* in [Scripts/README.md](Scripts/README.md#recover-a-failed-draft) and confirm before deleting any draft.
-3. Use `gh release edit` on `ros2-for-unity` to set the title (`ROS2 For Unity <release-tag>`) and structured body matching the previous Latest release: the 4 runtime ZIPs, 3 Windows typesupport kits and their SHA-256 digests, actual changes since the previous release (explicitly noting if no new ROS runtime API was added), source commits, verification summary, and scope notes.
-4. Create the `ros2cs` GitHub Release on its `<release-tag>` tag (no binary assets; pass `--prerelease` for suffixed tags), noting any post-tag commits on `main` that are intentionally outside the tag.
-5. Verify release flags across `ros2cs` and `ros2-for-unity`, and confirm all 21 `ros2-for-unity` asset digests match local SHA-256 values:
+3. After `--dry-run` succeeds, run the same command without `--dry-run`. The publisher creates a draft release, verifies all 21 uploaded asset digests (4 runtime ZIPs and 3 Windows typesupport kits, 3 files each; 18 without `--include-jazzy-wsl2`) against the attestation, and publishes only after verification passes (suffixed tags such as `-rc.N` are published with `--prerelease` automatically). If it fails mid-way, follow *Recover a Failed Draft* in [Scripts/README.md](Scripts/README.md#recover-a-failed-draft) and confirm before deleting any draft.
+4. Use `gh release edit` on `ros2-for-unity` to set the title (`ROS2 For Unity <release-tag>`) and structured body matching the previous Latest release: the 4 runtime ZIPs, 3 Windows typesupport kits and their SHA-256 digests, actual changes since the previous release (explicitly noting if no new ROS runtime API was added), source commits, verification summary, and scope notes.
+5. Create the `ros2cs` GitHub Release on its `<release-tag>` tag (no binary assets; pass `--prerelease` for suffixed tags), noting any post-tag commits on `main` that are intentionally outside the tag.
+6. Verify release flags across `ros2cs` and `ros2-for-unity`, and confirm all 21 `ros2-for-unity` asset digests match local SHA-256 values:
 
    | Flag | Stable release (`vX.Y.Z`) | Prerelease (`-rc.N`) |
    |---|---|---|

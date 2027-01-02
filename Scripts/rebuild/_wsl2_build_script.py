@@ -33,6 +33,26 @@ fi
 """
 
 
+# Syncs src/ros2cs to the local commit and, for tagged releases, fetches the exact local release tag
+# without force-overwriting any existing tag so metadata_generator.py resolves unpushed local tags.
+SYNC_ROS2CS_SHELL = """git -C src/ros2cs fetch --no-tags "file://$ROS2CS_SOURCE" "$ROS2CS_COMMIT"
+git -C src/ros2cs checkout --detach "$ROS2CS_COMMIT"
+if [ -n "$RELEASE_TAG" ]; then
+  git -C src/ros2cs fetch --no-tags "file://$ROS2CS_SOURCE" "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+  TAGGED_ROS2CS_COMMIT="$(git -C src/ros2cs rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+  if [ "$TAGGED_ROS2CS_COMMIT" != "$ROS2CS_COMMIT" ]; then
+    echo "Local ros2cs tag '$RELEASE_TAG' resolves to '$TAGGED_ROS2CS_COMMIT', expected '$ROS2CS_COMMIT'" >&2
+    exit 3
+  fi
+  DESCRIBED_ROS2CS_TAG="$(git -C src/ros2cs describe --tags --always)"
+  if [ "$DESCRIBED_ROS2CS_TAG" != "$RELEASE_TAG" ]; then
+    echo "Expected ros2cs HEAD to describe as '$RELEASE_TAG', got '$DESCRIBED_ROS2CS_TAG'" >&2
+    exit 3
+  fi
+fi
+"""
+
+
 def build_wsl_script(
     *,
     workspace_name: str,
@@ -47,6 +67,7 @@ def build_wsl_script(
     clean_workspace: bool,
     skip_tests: bool,
     keep_workspace: bool,
+    release_tag: str | None = None,
 ) -> str:
     clean_flag = "1" if clean_workspace else "0"
     skip_tests_flag = "1" if skip_tests else "0"
@@ -59,6 +80,7 @@ R2FU_SOURCE={shlex.quote(r2fu_source_wsl)}
 ROS2CS_SOURCE={shlex.quote(ros2cs_source_wsl)}
 R2FU_COMMIT={shlex.quote(r2fu_commit)}
 ROS2CS_COMMIT={shlex.quote(ros2cs_commit)}
+RELEASE_TAG={shlex.quote(release_tag or "")}
 OUTPUT_DIR={shlex.quote(output_dir_wsl)}
 LOGS_DIR={shlex.quote(logs_dir_wsl)}
 ARTIFACT_BASENAME={shlex.quote(artifact_basename)}
@@ -124,6 +146,18 @@ if [ ! -d "$R2FU_WORK/.git" ]; then
 fi
 git -C "$R2FU_WORK" fetch --all --tags --prune
 git -C "$R2FU_WORK" checkout --detach "$R2FU_COMMIT"
+if [ -n "$RELEASE_TAG" ]; then
+  TAGGED_R2FU_COMMIT="$(git -C "$R2FU_WORK" rev-parse --verify "refs/tags/$RELEASE_TAG^{{commit}}")"
+  if [ "$TAGGED_R2FU_COMMIT" != "$R2FU_COMMIT" ]; then
+    echo "Local ros2-for-unity tag '$RELEASE_TAG' resolves to '$TAGGED_R2FU_COMMIT', expected '$R2FU_COMMIT'" >&2
+    exit 3
+  fi
+  DESCRIBED_R2FU_TAG="$(git -C "$R2FU_WORK" describe --tags --always)"
+  if [ "$DESCRIBED_R2FU_TAG" != "$RELEASE_TAG" ]; then
+    echo "Expected ros2-for-unity HEAD to describe as '$RELEASE_TAG', got '$DESCRIBED_R2FU_TAG'" >&2
+    exit 3
+  fi
+fi
 
 set +u
 source /opt/ros/jazzy/setup.bash
@@ -137,8 +171,7 @@ echo "==> pull repositories"
 cd "$R2FU_WORK"
 ./pull_repositories.sh
 echo "==> replace src/ros2cs with current local ros2cs commit"
-git -C src/ros2cs fetch "file://$ROS2CS_SOURCE" "$ROS2CS_COMMIT"
-git -C src/ros2cs checkout --detach "$ROS2CS_COMMIT"
+{SYNC_ROS2CS_SHELL}
 
 export ROS2CS_PARALLEL_WORKERS="$PARALLEL_WORKERS"
 export ROS2CS_EVENT_HANDLER="${{ROS2CS_EVENT_HANDLER:-console_direct+}}"
