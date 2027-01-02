@@ -7,10 +7,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import pathlib
 import shutil
-import subprocess
 import sys
 import traceback
 
@@ -23,6 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _verification_action_interop import run_player_rclpy_action_interop  # noqa: E402
 from _verification_env import RunnerOverlapWatcher, detect_actual_unity_version  # noqa: E402
 from _verification_features import run_rclpy_action_interop, run_unity_actions_item  # noqa: E402
+from _verification_provenance import check_wsl2_rclpy_dependencies, git_fingerprint  # noqa: E402
 from _verification_ledger import (  # noqa: E402
     DEFAULT_LEDGER_FILENAME,
     DEFAULT_MATRIX_PATH,
@@ -42,31 +41,6 @@ from _verification_unity import run_f12_item, run_player_smoke, run_unity_host_i
 NON_UNITY_KINDS = {
     "archive_metadata", "inventory_diff", "openssl", "native_load", "kit_gate", "linux_closure_rpath",
 }
-
-
-def git_fingerprint(repo: pathlib.Path) -> str:
-    """Return HEAD SHA, plus a content hash of tracked and untracked changes when dirty."""
-    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
-    sha = head.stdout.strip() if head.returncode == 0 else "unknown"
-    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=False)
-    if status.returncode != 0 or not status.stdout.strip():
-        return sha
-    digest = hashlib.sha256()
-    diff = subprocess.run(["git", "-C", str(repo), "diff", "HEAD"], capture_output=True, check=False)
-    digest.update(b"DIFF\0")
-    digest.update(diff.stdout or b"")
-    untracked = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard"],
-        capture_output=True, text=True, check=False,
-    )
-    for rel in sorted(line.strip() for line in (untracked.stdout or "").splitlines() if line.strip()):
-        if "__pycache__/" in rel.replace("\\", "/") or rel.endswith(".pyc"):
-            continue
-        digest.update(f"UNTRACKED\0{rel}\0".encode("utf-8"))
-        full = repo / rel
-        if full.is_file():
-            digest.update(sha256_file(full).encode("ascii"))
-    return f"{sha}-dirty-{digest.hexdigest()[:12]}"
 
 
 def parse_skip_specs(specs: list[str]) -> dict[str, str]:
@@ -128,6 +102,30 @@ def _expected_digests(matrix_items: list[dict[str, object]], artifact_root: path
         if zp.is_file():
             digests[rel] = sha256_file(zp)
     return digests
+
+
+def _can_resume_selected(
+    item: dict[str, object],
+    *,
+    ledger: dict[str, object],
+    expected_digests: dict[str, str],
+    test_commit: str,
+    resume: bool,
+) -> bool:
+    if not resume:
+        return False
+    rel = str(item["zipRelativePath"]).replace("\\", "/")
+    zip_sha = expected_digests.get(rel, "")
+    if not zip_sha:
+        return False
+    expected_unity = str(item["unityVersion"]) if item.get("unityVersion") is not None else None
+    return can_resume_item(
+        ledger, str(item["id"]),
+        expected_zip_sha256=zip_sha,
+        expected_test_source_commit=test_commit,
+        expected_item_def_sha256=item_definition_sha256(item),
+        expected_unity_version=expected_unity,
+    )
 
 
 def _dispatch_item(
@@ -293,10 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     ledger = load_ledger(ledger_path, release_tag=args.release_tag, matrix_path=args.matrix)
     if not ledger.get("releaseTag"):
         ledger["releaseTag"] = args.release_tag
-    test_commit = f"release:{git_fingerprint(WORKSPACE_ROOT)}|r2fu:{git_fingerprint(r2fu_root)}"
-    expected_commit = args.expected_test_source_commit or test_commit
-
     if args.check_only:
+        expected_commit = args.expected_test_source_commit or f"release:{git_fingerprint(WORKSPACE_ROOT)}|r2fu:{git_fingerprint(r2fu_root)}"
         problems = verify_ledger(
             ledger=ledger, matrix_items=selected, expected_digests_by_zip=expected_digests,
             release_tag=args.release_tag, expected_test_source_commit=expected_commit,
@@ -309,6 +305,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"CHECK_ONLY_PASS ({len(selected)} item(s))")
         return 0
 
+    test_commit = f"release:{git_fingerprint(WORKSPACE_ROOT)}|r2fu:{git_fingerprint(r2fu_root)}"
+    expected_commit = args.expected_test_source_commit or test_commit
+
     if args.dry_run:
         print(f"Dry-run release verification plan: tag={args.release_tag} items={len(selected)} testSourceCommit={test_commit}")
         for item in selected:
@@ -320,16 +319,28 @@ def main(argv: list[str] | None = None) -> int:
             skip_note = f" SKIP({skips[str(item['id'])]})" if str(item["id"]) in skips else ""
             resume_note = (
                 " RESUME_SKIP"
-                if args.resume and sha != "MISSING_ZIP" and can_resume_item(
-                    ledger, str(item["id"]), expected_zip_sha256=sha,
-                    expected_test_source_commit=test_commit,
-                    expected_item_def_sha256=item_definition_sha256(item),
-                    expected_unity_version=expected_unity,
+                if _can_resume_selected(
+                    item, ledger=ledger, expected_digests=expected_digests,
+                    test_commit=test_commit, resume=args.resume,
                 )
                 else ""
             )
             print(f"  - {item['id']} | {item['kind']} | {item['distro']} | {item['rmw']} | {item['backend']} | unity={actual} | sha={sha[:12]}{skip_note}{resume_note}")
         return 0
+
+    items_to_run = [
+        item for item in selected
+        if str(item["id"]) not in skips
+        and expected_digests.get(str(item["zipRelativePath"]).replace("\\", "/"), "")
+        and not _can_resume_selected(
+            item, ledger=ledger, expected_digests=expected_digests,
+            test_commit=test_commit, resume=args.resume,
+        )
+    ]
+    check_wsl2_rclpy_dependencies(
+        selected_items=items_to_run, skips=skips,
+        wsl2_distro=args.wsl2_distro, scratch_root=args.scratch_root,
+    )
 
     any_failed = False
     for item in selected:
@@ -364,10 +375,9 @@ def main(argv: list[str] | None = None) -> int:
             any_failed = True
             print(f"FAIL {item_id}: missing ZIP {zip_path}", flush=True)
             continue
-        if args.resume and can_resume_item(
-            ledger, item_id, expected_zip_sha256=zip_sha,
-            expected_test_source_commit=test_commit, expected_item_def_sha256=item_def_sha,
-            expected_unity_version=expected_unity,
+        if _can_resume_selected(
+            item, ledger=ledger, expected_digests=expected_digests,
+            test_commit=test_commit, resume=args.resume,
         ):
             print(f"RESUME_SKIP {item_id} (PASS matches zipSha256, testSourceCommit, itemDef & unityVersion)", flush=True)
             continue

@@ -325,7 +325,11 @@ R2FU checkout must include that script (`ros2-for-unity` `main` from
 
 The single source of truth for release verification is
 `Scripts\validate\release_verification_matrix.json`, executed sequentially by
-`Scripts\validate\run_release_verification.py`:
+`Scripts\validate\run_release_verification.py`. Both the `ros2unity-release`
+workspace root and `--r2fu-root` must be exact git checkouts or detached
+worktrees created with `git worktree add --detach .build\<name> <orchestration-sha>`
+(never `git archive`); `run_release_verification.py` refuses directories that
+are not git repository roots so outer repositories cannot leak into the ledger:
 
 ```powershell
 python .\Scripts\validate\run_release_verification.py `

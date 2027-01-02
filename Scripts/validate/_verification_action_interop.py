@@ -19,6 +19,7 @@ if str(SCRIPTS_ROOT / "validate") not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT / "validate"))
 from _verification_env import (  # noqa: E402
     apply_env_overrides,
+    finish_interop_server,
     popen_session_kwargs,
     rmw_env_override,
     terminate_process_tree,
@@ -126,15 +127,21 @@ def _run_player_interop_pair(
         pl_env, py_env, pl_extra, py_extra = os.environ, os.environ, {}, {}
 
     # Direction A: Player client <-> rclpy server
+    rc_pl_a: int | None = None
+    rc_py_a: int | None = None
+    err_a: str | None = None
+    timed_out_a = False
     with py_log_a.open("w", encoding="utf-8") as plf:
         py_proc = subprocess.Popen(py_cmd_a, env=py_env, stdout=plf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs())
         try:
-            err = wait_ready_file(ready_a, py_proc, f"{target} {backend} rclpy server")
-            if err:
-                return False, {"error": err}
-            rc_pl_a = run_cmd(pl_cmd_a, attempt_dir / f"{backend}-player-client-driver.log",
-                              cwd=out_exe.parent, env=pl_extra, unset_env=unset_env if target == "windows" else (), timeout_seconds=120)
-            rc_py_a = py_proc.wait(timeout=45)
+            err_a = wait_ready_file(ready_a, py_proc, f"{target} {backend} rclpy server")
+            if err_a is None:
+                rc_pl_a = run_cmd(pl_cmd_a, attempt_dir / f"{backend}-player-client-driver.log",
+                                  cwd=out_exe.parent, env=pl_extra, unset_env=unset_env if target == "windows" else (), timeout_seconds=120)
+                rc_py_a, timed_out_a = finish_interop_server(py_proc, client_rc=rc_pl_a, timeout_s=45.0)
+            else:
+                terminate_process_tree(py_proc)
+                rc_py_a = py_proc.returncode
         finally:
             if py_proc.poll() is None:
                 terminate_process_tree(py_proc)
@@ -142,23 +149,38 @@ def _run_player_interop_pair(
     txt_py_a = py_log_a.read_text(encoding="utf-8", errors="ignore") if py_log_a.is_file() else ""
     rmw_ok_a, seen_a, _ = verify_rmw_in_log_text(txt_pl_a, expected_rmw, label=pl_log_a.name)
     ok_a = (
-        rc_pl_a == 0 and rc_py_a == 0 and rmw_ok_a
+        err_a is None and not timed_out_a and rc_pl_a == 0 and rc_py_a == 0 and rmw_ok_a
         and (target != "linux" or validate_linux_log(txt_pl_a) is None)
         and "RV_PLAYER_RCLPY_CLIENT_ROUNDTRIP_PASS" in txt_pl_a
         and "RV_PLAYER_RCLPY_CLIENT_CANCEL_PASS" in txt_pl_a
         and "RV_PLAYER_PROBE_ALL_PASS" in txt_pl_a
         and "RCLPY_SERVER_DONE" in txt_py_a
     )
+    dir_a: dict[str, object] = {
+        "rcPlayer": rc_pl_a, "rcPy": rc_py_a,
+        "playerLog": str(pl_log_a), "pyLog": str(py_log_a),
+        "observedRmw": seen_a, "ok": ok_a,
+    }
+    if timed_out_a:
+        dir_a["serverTimedOut"] = True
+    if err_a is not None:
+        dir_a["error"] = err_a
 
     # Direction B: Player server <-> rclpy client
+    rc_pl_b: int | None = None
+    rc_py_b: int | None = None
+    err_b: str | None = None
+    timed_out_b = False
     with pl_log_b.open("w", encoding="utf-8") as plf:
         pl_proc = subprocess.Popen(pl_cmd_b, cwd=str(out_exe.parent), env=pl_env, stdout=plf, stderr=subprocess.STDOUT, text=True, **popen_session_kwargs())
         try:
-            err = wait_ready_file(ready_b, pl_proc, f"{target} {backend} Player server")
-            if err:
-                return False, {"playerClient": {"ok": ok_a}, "error": err}
-            rc_py_b = run_cmd(py_cmd_b, py_log_b, cwd=work, env=py_extra, unset_env=unset_env if target == "windows" else (), timeout_seconds=120)
-            rc_pl_b = pl_proc.wait(timeout=60)
+            err_b = wait_ready_file(ready_b, pl_proc, f"{target} {backend} Player server")
+            if err_b is None:
+                rc_py_b = run_cmd(py_cmd_b, py_log_b, cwd=work, env=py_extra, unset_env=unset_env if target == "windows" else (), timeout_seconds=120)
+                rc_pl_b, timed_out_b = finish_interop_server(pl_proc, client_rc=rc_py_b, timeout_s=60.0)
+            else:
+                terminate_process_tree(pl_proc)
+                rc_pl_b = pl_proc.returncode
         finally:
             if pl_proc.poll() is None:
                 terminate_process_tree(pl_proc)
@@ -166,17 +188,23 @@ def _run_player_interop_pair(
     txt_py_b = py_log_b.read_text(encoding="utf-8", errors="ignore") if py_log_b.is_file() else ""
     rmw_ok_b, seen_b, _ = verify_rmw_in_log_text(txt_pl_b, expected_rmw, label=pl_log_b.name)
     ok_b = (
-        rc_pl_b == 0 and rc_py_b == 0 and rmw_ok_b
+        err_b is None and not timed_out_b and rc_pl_b == 0 and rc_py_b == 0 and rmw_ok_b
         and (target != "linux" or validate_linux_log(txt_pl_b) is None)
         and "RV_PLAYER_RCLPY_SERVER_PASS" in txt_pl_b
         and "RV_PLAYER_PROBE_ALL_PASS" in txt_pl_b
         and "RCLPY_CLIENT_CS_SERVER_ROUNDTRIP_PASS" in txt_py_b
         and "RCLPY_CLIENT_CS_SERVER_CANCEL_PASS" in txt_py_b
     )
-    return (ok_a and ok_b), {
-        "playerClientRclpyServer": {"rcPlayer": rc_pl_a, "rcPy": rc_py_a, "observedRmw": seen_a, "ok": ok_a},
-        "rclpyClientPlayerServer": {"rcPlayer": rc_pl_b, "rcPy": rc_py_b, "observedRmw": seen_b, "ok": ok_b},
+    dir_b: dict[str, object] = {
+        "rcPlayer": rc_pl_b, "rcPy": rc_py_b,
+        "playerLog": str(pl_log_b), "pyLog": str(py_log_b),
+        "observedRmw": seen_b, "ok": ok_b,
     }
+    if timed_out_b:
+        dir_b["serverTimedOut"] = True
+    if err_b is not None:
+        dir_b["error"] = err_b
+    return (ok_a and ok_b), {"playerClientRclpyServer": dir_a, "rclpyClientPlayerServer": dir_b}
 
 
 def run_player_rclpy_action_interop(
@@ -218,9 +246,13 @@ def run_player_rclpy_action_interop(
                 target=target, backend=backend, attempt_dir=attempt_dir, env=rmw_env, unset_env=unset_env,
             )
             if brc != 0 or not out_exe.is_file():
-                results[backend] = {"buildExitCode": brc, "ok": False}
+                results[backend] = {
+                    "buildExitCode": brc,
+                    "buildLog": str(attempt_dir / f"build-{target}-{backend}.log"),
+                    "ok": False,
+                }
                 all_ok = False
-                break
+                continue
             ok, detail = _run_player_interop_pair(
                 target=target, backend=backend, distro=distro, expected_rmw=expected_rmw,
                 out_exe=out_exe, py_script=py_script, attempt_dir=attempt_dir,
