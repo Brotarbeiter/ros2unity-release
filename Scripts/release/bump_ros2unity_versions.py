@@ -163,43 +163,111 @@ class VersionSync:
             raise ValueError(f"Cannot find {label} in {self.rel(path)}: {old}")
         return text.replace(old, new)
 
-    def detect_r2fu_old_version(self, text: str, path: Path) -> str:
-        """Read the current latest R2FU release tag from README.md."""
+    @staticmethod
+    def split_leading_header(text: str) -> tuple[str, str]:
+        """Split off a leading HTML comment or blockquote modification log so history stays intact."""
+        html_match = re.match(r"\A(\s*<!--.*?-->\s*\n?)", text, flags=re.DOTALL)
+        if html_match:
+            return html_match.group(1), text[html_match.end() :]
+        quote_match = re.match(r"\A((?:[^\n]*\n){0,3}\s*>[^\n]*Modifications[^\n]*\n(?:>[^\n]*\n)*)", text, flags=re.IGNORECASE)
+        if quote_match:
+            return quote_match.group(1), text[quote_match.end() :]
+        return "", text
+
+    def detect_r2fu_release_header(self, text: str, path: Path) -> tuple[str, str]:
+        """Read the primary R2FU release label and tag from README.md."""
         match = re.search(
-            rf"Latest source release: \[`(?P<tag>{RELEASE_TAG_PATTERN})`\]",
+            rf"(?i)(?P<label>Latest source release|Target source release|Target prerelease)[^:\n]*:\s*\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]",
             text,
         )
         if not match:
             raise ValueError(f"Cannot detect current R2FU release tag in {self.rel(path)}")
-        return match.group("tag")
+        return match.group("label"), match.group("tag")
+
+    def detect_r2fu_old_version(self, text: str, path: Path) -> str:
+        """Read the current R2FU release or target prerelease tag from README.md."""
+        _, tag = self.detect_r2fu_release_header(text, path)
+        return tag
 
     def detect_ros2cs_old_version(self, text: str, path: Path) -> str:
         """Read the current ros2cs release tag from README.md."""
-        match = re.search(rf"version: (?P<tag>{RELEASE_TAG_PATTERN})", text)
+        match = re.search(
+            rf"https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2cs\.git\s*\nversion:\s*(?P<tag>{RELEASE_TAG_PATTERN})",
+            text,
+        )
+        if not match:
+            match = re.search(rf"version:\s*(?P<tag>{RELEASE_TAG_PATTERN})", text)
         if not match:
             raise ValueError(f"Cannot detect current ros2cs release tag in {self.rel(path)}")
         return match.group("tag")
 
     def update_ros2cs_readme(self) -> None:
-        """Update ros2cs public release references."""
+        """Update ros2cs public release references without modifying history or stable baselines."""
         path = self.ros2cs_root / "README.md"
         self.require_file(path)
         text = self.read(path)
-        old_version = self.detect_ros2cs_old_version(text, path)
-        text = self.replace_exact(text, old_version, self.ros2cs_version, path, "ros2cs release tag")
-        self.write_if_changed(path, text, f"update ros2cs README release tag to {self.ros2cs_version}")
+        header, body = self.split_leading_header(text)
+        old_version = self.detect_ros2cs_old_version(body, path)
+        escaped_old = re.escape(old_version)
+
+        body, pin_count = re.subn(
+            rf"(https://github\.com/)(?:Brotarbeiter|JianbinLiu-CFLab)(/ros2cs\.git\s*\nversion:\s*){escaped_old}(?=$|\s)",
+            rf"\g<1>Brotarbeiter\g<2>{self.ros2cs_version}",
+            body,
+            count=1,
+        )
+        if pin_count != 1:
+            raise ValueError(f"Expected one ros2cs version pin block in {self.rel(path)}, found {pin_count}")
+
+        body = re.sub(
+            rf"(?i)(target\s+prerelease[^`\n]*?)`{escaped_old}`",
+            rf"\g<1>`{self.ros2cs_version}`",
+            body,
+        )
+
+        tag_url_re = re.compile(
+            rf"(https://github\.com/)(?:Brotarbeiter|JianbinLiu-CFLab)(/ros2cs/releases/tag/){escaped_old}(?=$|[\s).,])"
+        )
+        updated_lines = []
+        url_updates = 0
+        for line in body.splitlines(keepends=True):
+            stripped = line.lstrip().lower()
+            if stripped.startswith(("- previous:", "- latest stable:")):
+                updated_lines.append(line)
+                continue
+            new_line, count = tag_url_re.subn(rf"\g<1>Brotarbeiter\g<2>{self.ros2cs_version}", line)
+            url_updates += count
+            updated_lines.append(new_line)
+        if url_updates == 0:
+            raise ValueError(f"Cannot find ros2cs release URL for {old_version} in {self.rel(path)}")
+        body = "".join(updated_lines)
+        self.write_if_changed(path, header + body, f"update ros2cs README release tag to {self.ros2cs_version}")
 
     def update_ros2cs_windows_readme(self) -> None:
-        """Update ros2cs Windows release references."""
+        """Update ros2cs Windows release references without touching historical version notes."""
         path = self.ros2cs_root / "README-WINDOWS.md"
         self.require_file(path)
         text = self.read(path)
-        text = re.sub(
-            RELEASE_TAG_PATTERN,
-            self.ros2cs_version,
-            text,
+        header, body = self.split_leading_header(text)
+        target_link_re = re.compile(
+            rf"(?i)(target\s+(?:prerelease|maintenance release|release)[^:\n]*:\s*)"
+            rf"\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]"
+            r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2cs/releases/tag/(?P=tag)\)"
         )
-        self.write_if_changed(path, text, f"update ros2cs Windows release tag to {self.ros2cs_version}")
+        updated_body, count = target_link_re.subn(
+            rf"\g<1>[`{self.ros2cs_version}`]"
+            f"(https://github.com/Brotarbeiter/ros2cs/releases/tag/{self.ros2cs_version})",
+            body,
+            count=1,
+        )
+        if count == 0:
+            legacy_re = re.compile(
+                rf"(?i)((?:latest public maintenance release|latest release|target release):\s*`?){RELEASE_TAG_PATTERN}"
+            )
+            updated_body, count = legacy_re.subn(rf"\g<1>{self.ros2cs_version}", body, count=1)
+        if count != 1:
+            raise ValueError(f"Cannot detect current ros2cs Windows release tag in {self.rel(path)}")
+        self.write_if_changed(path, header + updated_body, f"update ros2cs Windows release tag to {self.ros2cs_version}")
 
     def update_r2fu_repos_pin(self) -> None:
         """Update the reproducible ros2cs dependency pin used by R2FU builds."""
@@ -217,56 +285,106 @@ class VersionSync:
         self.write_if_changed(path, updated, f"pin R2FU ros2cs dependency to {self.ros2cs_sha}")
 
     def update_r2fu_readme(self) -> None:
-        """Update R2FU release and ros2cs dependency references."""
+        """Update R2FU release references across both verification and Releases sections without touching history."""
         path = self.r2fu_root / "README.md"
         self.require_file(path)
         text = self.read(path)
-        old_r2fu = self.detect_r2fu_old_version(text, path)
+        header, body = self.split_leading_header(text)
+        label, old_r2fu = self.detect_r2fu_release_header(body, path)
+        is_legacy_latest = label.lower() == "latest source release"
+        escaped_old = re.escape(old_r2fu)
         old_r2fu_semver = old_r2fu.split("-jazzy-win64-preview.", maxsplit=1)[0]
 
-        text = self.replace_exact(text, old_r2fu, self.r2fu_version, path, "R2FU release tag")
-        # Stable tags already equal their semantic version and were replaced above.
+        target_bullet_re = re.compile(
+            rf"(?i)^(\s*-\s+(?:Latest source release|Target source release|Target prerelease)[^:\n]*:\s*)"
+            rf"\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]"
+            r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/(?P=tag)\)"
+        )
+        wait_clause_re = re.compile(rf"(?i)(\b(?:until|once)\s+)`{RELEASE_TAG_PATTERN}`")
+        planned_bullet_re = re.compile(rf"(?i)^(\s*-\s+Planned\s+)`{RELEASE_TAG_PATTERN}`(\s+artifacts:)")
+        legacy_packaged_re = re.compile(
+            rf"\[`{escaped_old}`\]"
+            r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"
+            rf"{escaped_old}\)"
+        )
+        replacement_link = (
+            f"[`{self.r2fu_version}`]"
+            f"(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{self.r2fu_version})"
+        )
+
+        release_count = 0
+        updated_lines = []
+        for line in body.splitlines(keepends=True):
+            line, matched = target_bullet_re.subn(rf"\g<1>{replacement_link}", line, count=1)
+            release_count += matched
+            lowered = line.lstrip().lower()
+            if lowered.startswith(("- latest packaged windows artifact:", "- latest published packaged artifacts:")):
+                if wait_clause_re.search(line):
+                    line = wait_clause_re.sub(rf"\g<1>`{self.r2fu_version}`", line)
+                elif is_legacy_latest:
+                    line = legacy_packaged_re.sub(replacement_link, line, count=1)
+            elif planned_bullet_re.match(line):
+                line = planned_bullet_re.sub(rf"\g<1>`{self.r2fu_version}`\g<2>", line, count=1)
+            updated_lines.append(line)
+        if release_count == 0:
+            raise ValueError(f"Cannot update R2FU release tag link in {self.rel(path)}: {old_r2fu}")
+        body = "".join(updated_lines)
+
         if old_r2fu_semver != old_r2fu:
-            text = self.replace_exact(text, old_r2fu_semver, self.r2fu_semver, path, "R2FU semver")
-        if old_r2fu != self.r2fu_version:
-            text = re.sub(
+            body = self.replace_exact(body, old_r2fu_semver, self.r2fu_semver, path, "R2FU semver")
+        if is_legacy_latest and old_r2fu != self.r2fu_version:
+            body = re.sub(
                 rf"- previous: \[`{RELEASE_TAG_PATTERN}`\]"
                 r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/"
                 rf"{RELEASE_TAG_PATTERN}\)",
                 f"- previous: [`{old_r2fu}`](https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{old_r2fu})",
-                text,
+                body,
                 count=1,
             )
 
-        old_ros2cs = re.search(r"v\d+\.\d+\.\d+-jazzy-preview\.\d+", text)
+        old_ros2cs = re.search(r"v\d+\.\d+\.\d+-jazzy-preview\.\d+", body)
         if old_ros2cs:
-            text = text.replace(old_ros2cs.group(0), self.ros2cs_version)
+            body = body.replace(old_ros2cs.group(0), self.ros2cs_version)
 
-        updated, count = re.subn(
+        updated_body, count = re.subn(
             r"https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2cs\.git(\s*\nversion:\s*)[0-9a-f]{40}",
             rf"https://github.com/Brotarbeiter/ros2cs.git\g<1>{self.ros2cs_sha}",
-            text,
+            body,
             count=1,
         )
         if count != 1:
             raise ValueError(f"Expected one maintained ros2cs SHA block in {self.rel(path)}, found {count}")
-        self.write_if_changed(path, updated, f"update R2FU README to {self.r2fu_version}")
+        self.write_if_changed(path, header + updated_body, f"update R2FU README to {self.r2fu_version}")
 
     def update_r2fu_windows_readme(self) -> None:
-        """Update the R2FU Windows validation snapshot release references."""
+        """Update the R2FU Windows target release reference without touching history or stable links."""
         path = self.r2fu_root / "README-WINDOWS.md"
         self.require_file(path)
         text = self.read(path)
-        old_r2fu = re.search(RELEASE_TAG_PATTERN, text)
-        if not old_r2fu:
-            raise ValueError(f"Cannot detect current R2FU Windows release tag in {self.rel(path)}")
-        old_r2fu_semver = re.match(r"^(v\d+\.\d+\.\d+)", old_r2fu.group(0)).group(1)
-
-        text = text.replace(old_r2fu.group(0), self.r2fu_version)
-        if old_r2fu_semver != old_r2fu.group(0):
-            text = text.replace(old_r2fu_semver, self.r2fu_semver)
-        text = re.sub(r"v\d+\.\d+\.\d+-jazzy-preview\.\d+", self.ros2cs_version, text)
-        self.write_if_changed(path, text, f"update R2FU Windows snapshot to {self.r2fu_version}")
+        header, body = self.split_leading_header(text)
+        target_link_re = re.compile(
+            rf"(?i)(target\s+(?:prerelease|release)[^:\n]*:\s*)"
+            rf"\[`(?P<tag>{RELEASE_TAG_PATTERN})`\]"
+            r"\(https://github\.com/(?:Brotarbeiter|JianbinLiu-CFLab)/ros2-for-unity/releases/tag/(?P=tag)\)"
+        )
+        updated_body, count = target_link_re.subn(
+            rf"\g<1>[`{self.r2fu_version}`]"
+            f"(https://github.com/Brotarbeiter/ros2-for-unity/releases/tag/{self.r2fu_version})",
+            body,
+            count=1,
+        )
+        if count == 0:
+            if re.search(r"(?i)latest published windows release|target\s+(?:prerelease|release)", body):
+                raise ValueError(f"Cannot match target release link in {self.rel(path)}")
+            old_r2fu = re.search(RELEASE_TAG_PATTERN, body)
+            if not old_r2fu:
+                raise ValueError(f"Cannot detect current R2FU Windows release tag in {self.rel(path)}")
+            old_r2fu_semver = re.match(r"^(v\d+\.\d+\.\d+)", old_r2fu.group(0)).group(1)
+            updated_body = body.replace(old_r2fu.group(0), self.r2fu_version)
+            if old_r2fu_semver != old_r2fu.group(0):
+                updated_body = updated_body.replace(old_r2fu_semver, self.r2fu_semver)
+            updated_body = re.sub(r"v\d+\.\d+\.\d+-jazzy-preview\.\d+", self.ros2cs_version, updated_body)
+        self.write_if_changed(path, header + updated_body, f"update R2FU Windows snapshot to {self.r2fu_version}")
 
     def run(self) -> int:
         """Apply or report all release-reference edits."""
